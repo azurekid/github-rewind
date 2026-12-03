@@ -31,7 +31,7 @@ const demo = !HANDLE_RE.test(requested);
 let login = demo ? DEMO.login : requested.toLowerCase();
 const yearRaw = Number(route?.[2] || params.get('year'));
 const year = demo ? DEMO.year : (yearRaw >= 2008 && yearRaw <= THIS_YEAR ? yearRaw : THIS_YEAR);
-let CONFIG = { githubLogin: false, anonymousLookups: true, turnstileSiteKey: null };
+let CONFIG = { githubLogin: false, anonymousLookups: true, anonymousBuilds: false, turnstileSiteKey: null };
 // Old ?user=&year= links and the bare /u/<handle> form normalise to /u/<handle>/<year>.
 if (!demo && location.pathname !== cityPath(requested, year)) history.replaceState(null, '', cityPath(requested, year) + location.hash);
 
@@ -116,7 +116,7 @@ async function acquireData(configLoaded) {
   }
 }
 
-const MISSING_TITLES = { 'not-found': 'Player not found', org: 'That is an organization', 'opted-out': 'City removed', rate: 'Traffic jam', busy: 'Traffic jam', config: 'Sign in to continue', challenge: 'Security check', build: 'City build failed' };
+const MISSING_TITLES = { 'not-built': 'City not built yet', 'not-found': 'Player not found', org: 'That is an organization', 'opted-out': 'City removed', rate: 'Traffic jam', busy: 'Traffic jam', config: 'Sign in to continue', challenge: 'Security check', build: 'City build failed' };
 const NOTICES = {
   deleted: 'Your Commit City was removed. Nobody can look it up anymore unless you sign in again.',
   denied: 'GitHub sign-in was cancelled.',
@@ -138,6 +138,7 @@ function toast(message, tone = 'info') {
 function showMissing(error) {
   $('#loader').classList.add('done');
   $('#missing').hidden = false;
+  $('#missing-tag').textContent = error?.code === 'not-built' ? '// UNDER CONSTRUCTION' : '// CONNECTION LOST';
   $('#missing-title').textContent = MISSING_TITLES[error?.code] || `Couldn't load @${login}`;
   $('#missing-text').textContent = error?.message || 'Something went wrong while pulling GitHub data.';
   mountForms($('#missing'), { prefill: login });
@@ -158,6 +159,8 @@ function mountForms(root, { prefill = demo ? '' : login } = {}) {
     syncLogin();
     select.addEventListener('change', syncLogin);
     form.querySelectorAll('[data-login]').forEach(el => { el.hidden = !CONFIG.githubLogin; });
+    // Without anonymous builds, the handle box only opens cities their owners already built.
+    form.querySelector('.jack-or span').textContent = CONFIG.anonymousBuilds ? 'or look up any public profile' : 'or visit a city someone already built';
     loginLink.classList.toggle('offline', !CONFIG.githubLogin);
     if (!CONFIG.githubLogin) loginLink.title = 'GitHub sign-in is not configured on this server yet (GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET).';
     form.addEventListener('submit', event => {

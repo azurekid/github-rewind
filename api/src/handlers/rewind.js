@@ -23,7 +23,8 @@ function cacheControl(snapshot, stale) {
 const serve = (snapshot, { stale = false } = {}) =>
   json(200, snapshot, { 'Cache-Control': cacheControl(snapshot, stale), ...(stale ? { 'X-Rewind-Stale': '1' } : {}) });
 
-// GET /api/rewind/{login}/{year}: serve a cached snapshot, or build one with the server's GitHub App token.
+// GET /api/rewind/{login}/{year}: serve the stored city. Only when anonymous builds are enabled does a missing or
+// outdated city get built here, with the server's GitHub App token; otherwise its owner builds it by signing in.
 export async function getRewind(req, ctx, deps = defaultDeps()) {
   const { cfg, store } = deps;
   const now = deps.now();
@@ -46,11 +47,14 @@ export async function getRewind(req, ctx, deps = defaultDeps()) {
   }
 
   const existing = await store.getSnapshot(login, year);
-  if (existing && isFresh(existing, now, cfg)) return serve(existing);
+  if (existing && (isFresh(existing, now, cfg) || !cfg.anonymousBuilds)) return serve(existing);
   const refuse = (status, body) => (existing ? serve(existing, { stale: true }) : json(status, body));
 
   if (!existing && await store.getSnapshot(login, OPT_OUT_KEY)) {
     return json(410, { error: 'opted-out', message: `@${login} has removed their Commit City.` });
+  }
+  if (!cfg.anonymousBuilds) {
+    return json(404, { error: 'not-built', message: `@${login} hasn't built a Commit City for ${year} yet. Is this you? Sign in with GitHub to build it in seconds.` });
   }
   if (!serverTokenConfigured(cfg)) {
     return refuse(503, { error: 'config', message: `Anonymous lookups are not enabled here. ${SIGN_IN_HINT}` });

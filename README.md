@@ -31,9 +31,10 @@ After "Sign in with GitHub", the callback only exchanges the code and redirects 
 | --- | --- | --- |
 | Signed-in user building their own city | The user's own token (5,000 points/hour each), revoked right after | None |
 | Anyone opening a share link | No GitHub call: served from the stored snapshot | None |
-| Anonymous lookup of a handle | GitHub App installation token, then cached | One build per handle per 30 days (past years: once) |
+| Anyone opening a city that was already built | No GitHub call: served from the stored snapshot, however old | None |
+| Looking up a handle whose city was never built | No GitHub call: "City not built yet", with a prompt to sign in | None |
 
-Anonymous builds are additionally protected by a per-IP limit (hashed IPs), a global hourly cap, a pause when the server's GraphQL budget runs low, and optionally [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/). When a limit is hit, an existing (stale) city is still served.
+By default, **only signed-in owners build or refresh cities**, so visitors can never spend the site's GitHub rate limit. Set `ANONYMOUS_BUILDS=true` to let visitors build any public profile with the GitHub App's installation token (one build per handle per 30 days; past years once). Those builds are protected by a per-IP limit (hashed IPs), a global hourly cap, a pause when the server's GraphQL budget runs low, and optionally [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/). When a limit is hit, an existing (stale) city is still served.
 
 ## Repository layout
 
@@ -70,7 +71,7 @@ The GitHub App is registered and configured on GitHub; it is not a separate prog
 3. Click **Create GitHub App**. On the app's settings page, note the **App ID** and **Client ID**. Under **Client secrets**, generate a client secret. Under **Private keys**, generate and download a private key (`.pem`); keep it secret.
 4. Open the app's **Install App** page and install it on your own GitHub account. Choose any repository selection; the app has no repository permissions. Open the installation's settings page and copy the **installation ID** from the end of its URL.
 
-The **Client ID and client secret** enable the site's “Sign in with GitHub” flow. The **App ID, private key and installation ID** let the API mint short-lived installation tokens for anonymous lookups. Keep the private key and client secret out of source control; pass them to Azure as described below. Register the app before deploying Azure because the Bicep template requires these credentials. For local setup, use the same credentials in `api/.env` as listed in [Configuration](#configuration).
+The **Client ID and client secret** enable the site's “Sign in with GitHub” flow. The **App ID, private key and installation ID** let the API mint short-lived installation tokens for anonymous builds; they are only used when `ANONYMOUS_BUILDS=true`, so you can leave them out otherwise. Keep the private key and client secret out of source control; pass them to Azure as described below. Register the app before deploying Azure because the Bicep template requires these credentials. For local setup, use the same credentials in `api/.env` as listed in [Configuration](#configuration).
 
 ## 2. Deploy to Azure
 
@@ -102,7 +103,7 @@ npm run dev             # http://localhost:4280
 npm test
 ```
 
-`npm run dev` runs the same `server.js` as production: it serves `app/` with the same rewrites and CSP and routes `/api/*` to the handlers. Without `STORAGE_CONNECTION_STRING`, snapshots are stored in `api/.data/`. For anonymous lookups locally, set `GITHUB_TOKEN` to a fine-grained token with no extra permissions instead of the App credentials.
+`npm run dev` runs the same `server.js` as production: it serves `app/` with the same rewrites and CSP and routes `/api/*` to the handlers. Without `STORAGE_CONNECTION_STRING`, snapshots are stored in `api/.data/`. To try anonymous builds locally (`ANONYMOUS_BUILDS=true`), set `GITHUB_TOKEN` to a fine-grained token with no extra permissions instead of the App credentials.
 
 ## Configuration
 
@@ -110,7 +111,8 @@ npm test
 | --- | --- | --- |
 | `PUBLIC_BASE_URL` | Site origin, used for the OAuth callback | request origin |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub App sign-in | (sign-in hidden) |
-| `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY` | Server token for anonymous lookups (private key as PEM or base64) | (lookups disabled) |
+| `ANONYMOUS_BUILDS` | `true` lets visitors build cities without signing in, using the server token (costs the site's GitHub rate limit) | `false`: only signed-in owners build |
+| `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY` | Server token for anonymous builds (private key as PEM or base64) | (anonymous builds off) |
 | `GITHUB_TOKEN` | Local-dev alternative to the App credentials | |
 | `SESSION_SECRET` | Signs OAuth state and the owner cookie, salts IP hashes | required |
 | `STORAGE_CONNECTION_STRING` | Azure Storage for snapshots and counters | local `.data/` |
@@ -118,13 +120,13 @@ npm test
 | `ANON_BUILDS_PER_IP_PER_HOUR` | Per-IP anonymous build limit | 10 |
 | `ANON_BUILDS_PER_HOUR` | Global anonymous build cap | 300 |
 | `MIN_GRAPHQL_REMAINING` | Pause anonymous builds below this GraphQL budget | 500 |
-| `CURRENT_YEAR_TTL_HOURS` | How long a current-year city is served before an anonymous visit rebuilds it (signing in always rebuilds) | 720 (30 days) |
+| `CURRENT_YEAR_TTL_HOURS` | With `ANONYMOUS_BUILDS=true`: how long a current-year city is served before a visit rebuilds it (signing in always rebuilds) | 720 (30 days) |
 
 ## Privacy
 
 - Sign-in requests **no permissions**: the app cannot read code or private repositories. Private contributions appear only as a count, and only if the user enabled *Include private contributions on my profile* on GitHub.
 - User tokens are used once to build the snapshot and then **revoked**. Nothing but the public snapshot is stored.
-- **Remove my city** (`/api/auth/login?action=delete`) deletes all stored snapshots and preview images for the signed-in user and blocks anonymous rebuilds until they sign in again.
+- **Remove my city** (`/api/auth/login?action=delete`) deletes all stored snapshots and preview images for the signed-in user and keeps the city from being rebuilt until they sign in again.
 - After sign-in, a `rw_owner` cookie (signed, HttpOnly, valid for a day, sent only to `/api/card`) lets the owner's browser upload the city's link-preview image. It holds the login, not a GitHub token.
 - Client IPs are only stored as salted hashes in hourly rate-limit counters.
 

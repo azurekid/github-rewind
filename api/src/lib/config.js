@@ -22,6 +22,9 @@ export function getConfig(env = process.env) {
     sessionSecret: env.SESSION_SECRET || '',
     storageConnectionString: env.STORAGE_CONNECTION_STRING || '',
     localDataDir: env.LOCAL_DATA_DIR || '.data',
+    // Off by default: visitors can open cities that were already built, but only a signed-in owner builds or refreshes one
+    // (with their own GitHub token), so lookups can never spend the server's GitHub rate limit.
+    anonymousBuilds: env.ANONYMOUS_BUILDS === 'true',
     turnstileSiteKey: env.TURNSTILE_SITE_KEY || '',
     turnstileSecretKey: env.TURNSTILE_SECRET_KEY || '',
     anonBuildsPerIpPerHour: int(env.ANON_BUILDS_PER_IP_PER_HOUR, 10),
@@ -33,4 +36,5 @@ export function getConfig(env = process.env) {
 }
 
 export const loginEnabled = cfg => Boolean(cfg.githubClientId && cfg.githubClientSecret && cfg.sessionSecret);
+export const anonymousBuildsEnabled = cfg => cfg.anonymousBuilds && serverTokenConfigured(cfg);
 export const serverTokenConfigured = cfg => Boolean(cfg.githubToken || (cfg.githubAppId && cfg.githubAppPrivateKey && cfg.githubAppInstallationId));
