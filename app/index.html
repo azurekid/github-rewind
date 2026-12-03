@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#05060a">
+  <title>COMMIT CITY — Git Rewind</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&display=swap">
+  <link rel="stylesheet" href="/assets/city.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="scene" aria-hidden="true"></canvas>
+  <div class="fx-scan" aria-hidden="true"></div>
+
+  <div id="loader" class="loader" role="status">
+    <div class="loader-logo glitch" data-text="COMMIT CITY">COMMIT CITY</div>
+    <pre class="loader-log" id="loader-log" aria-hidden="true"></pre>
+    <div class="loader-bar" aria-hidden="true"><i id="loader-progress"></i></div>
+    <p class="loader-text" id="loader-text">Jacking in…</p>
+    <div id="loader-challenge" class="loader-challenge" hidden></div>
+    <a class="loader-cancel" id="loader-cancel" href="/" hidden>Cancel and return to demo city</a>
+  </div>
+
+  <header class="hud-top">
+    <span class="logo-wrap"><a class="logo" href="/" aria-label="Commit City home"><span>GIT</span><b>REWIND</b></a></span>
+    <nav class="progress" id="progress" aria-label="Missions"></nav>
+    <div class="hud-status">
+      <div class="wanted" id="wanted" role="img"></div>
+      <div class="cred"><span class="cred-label">STREET CRED</span><span class="cred-value" id="cred">0</span></div>
+      <button class="user-chip" id="user-chip" aria-label="Switch player"></button>
+    </div>
+  </header>
+
+  <main class="stage" id="stage">
+    <section class="panel chapter-panel" id="chapter" aria-live="polite"></section>
+    <aside class="panel widget-panel" id="widget" aria-label="Mission intel"></aside>
+  </main>
+
+  <div class="mission-card" id="mission-card" aria-hidden="true">
+    <div class="mc-passed" id="mc-passed">MISSION PASSED<small id="mc-respect">RESPECT +</small></div>
+    <div class="mc-title"><small id="mc-num">MISSION 01</small><span id="mc-name">THE CITY YOU BUILT</span></div>
+  </div>
+
+  <footer class="hud-bottom">
+    <div class="minimap-wrap" aria-hidden="true">
+      <canvas id="minimap" width="340" height="340"></canvas>
+      <span class="minimap-label" id="minimap-label">COMMIT CITY</span>
+    </div>
+    <div class="transport">
+      <span class="chapter-count" id="chapter-count">01 / 10</span>
+      <button class="icon-btn" id="prev" aria-label="Previous mission"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></button>
+      <button class="icon-btn primary" id="play" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-icon" d="M8 5v14l11-7z"/></svg></button>
+      <button class="icon-btn" id="next" aria-label="Next mission"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+    </div>
+    <div class="hud-actions">
+      <button class="cp-btn ghost intel-toggle" id="intel-toggle" aria-pressed="false" aria-controls="widget">Intel</button>
+      <button class="cp-btn ghost" id="explore-toggle" aria-pressed="false">Free roam</button>
+      <button class="cp-btn" id="open-share">Save card</button>
+    </div>
+  </footer>
+
+  <div class="tooltip" id="tooltip" role="status" hidden></div>
+
+  <section class="explore-panel panel" id="explore-panel" hidden aria-label="City dashboard">
+    <div class="panel-tag">// FREE ROAM</div>
+    <div class="explore-head">
+      <h2>Drag to orbit. Scroll to zoom. Hover any building to scan that day.</h2>
+      <button class="cp-btn ghost" id="explore-close">Back to missions</button>
+    </div>
+    <div class="dash-grid" id="dashboard"></div>
+  </section>
+
+  <div class="missing panel" id="missing" hidden>
+    <div class="panel-tag" id="missing-tag">// CONNECTION LOST</div>
+    <h1 id="missing-title">Couldn't load that city</h1>
+    <p id="missing-text">Something went wrong while pulling GitHub data.</p>
+    <div class="jack-slot" data-form-slot></div>
+  </div>
+
+  <div class="rotate" id="rotate" hidden>
+    <div class="rotate-phone" aria-hidden="true"><i></i></div>
+    <div class="panel-tag">// OPTIMAL VIEW</div>
+    <h2>Rotate to landscape</h2>
+    <p>Commit City is built for a wide screen. Turn your phone sideways for the full experience.</p>
+    <div class="rotate-actions">
+      <button class="cp-btn" id="go-landscape">Go fullscreen landscape</button>
+      <button class="cp-btn ghost" id="stay-portrait">Continue in portrait</button>
+    </div>
+  </div>
+
+  <dialog id="player" aria-labelledby="player-title">
+    <div class="share-head">
+      <div><div class="panel-tag">// JACK IN</div><h2 id="player-title">Load a player</h2></div>
+      <button class="icon-btn" id="player-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="player-body"><div data-form-slot></div></div>
+  </dialog>
+
+  <template id="jack-form-tpl">
+    <form class="jack-form" novalidate>
+      <a class="cp-btn gh-login" data-login-link href="/api/auth/login">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        Sign in with GitHub
+      </a>
+      <p class="jack-or"><span>or look up any public profile</span></p>
+      <label class="jack-label">GitHub handle
+        <span class="jack-input"><span aria-hidden="true">@</span><input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="39" placeholder="any-handle"></span>
+      </label>
+      <div class="jack-row">
+        <label class="jack-label small">Year
+          <select name="year"></select>
+        </label>
+        <button class="cp-btn" type="submit">Jack in</button>
+      </div>
+      <p class="jack-error" role="alert"></p>
+      <p class="fine" data-login hidden>Sign-in only reads public profile data, never your code. Your token is discarded right after the city is built. <a href="/api/auth/login?action=delete">Remove my city</a></p>
+    </form>
+  </template>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <dialog id="share" aria-labelledby="share-title">
+    <div class="share-head">
+      <div><div class="panel-tag">// EXPORT</div><h2 id="share-title">Your city, frame-ready.</h2></div>
+      <button class="icon-btn" id="share-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="share-body">
+      <canvas id="card" width="1080" height="1350" role="img" aria-label="Share card preview"></canvas>
+      <div class="share-side">
+        <p>A 1080 × 1350 shot of your actual Commit City with your year's headline stats. Built for LinkedIn, X, and Bluesky.</p>
+        <button class="cp-btn" id="download-card">Download PNG</button>
+        <button class="cp-btn ghost" id="copy-link">Copy share link</button>
+        <button class="cp-btn ghost" id="rerender-card">Re-shoot from current angle</button>
+        <p class="fine" id="share-status" role="status"></p>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/assets/city.js"></script>
+</body>
+</html>

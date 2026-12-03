@@ -1,0 +1,20 @@
+{
+  "name": "github-rewind-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Azure Functions backend for GitHub Rewind (Commit City): GitHub login, GraphQL snapshot builder and cached share links.",
+  "type": "module",
+  "main": "src/functions/*.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "node --env-file-if-exists=.env scripts/dev-server.js"
+  },
+  "dependencies": {
+    "@azure/data-tables": "^13.3.0",
+    "@azure/functions": "^4.6.0",
+    "@azure/storage-blob": "^12.26.0"
+  }
+}

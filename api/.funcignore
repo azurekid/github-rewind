@@ -1,0 +1,7 @@
+.git*
+.vscode
+.env*
+.data
+local.settings.json
+test
+scripts

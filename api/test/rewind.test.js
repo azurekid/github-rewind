@@ -1,0 +1,107 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { getConfig } from '../src/lib/config.js';
+import { MemoryStore } from '../src/lib/store.js';
+import { GitHubError } from '../src/lib/github.js';
+import { SCHEMA_VERSION } from '../src/lib/snapshot.js';
+import { getRewind, OPT_OUT_KEY } from '../src/handlers/rewind.js';
+
+const NOW = new Date('2026-06-01T12:00:00Z');
+
+function makeDeps(env = {}, overrides = {}) {
+  const builds = [];
+  const deps = {
+    cfg: getConfig({ GITHUB_TOKEN: 'server', SESSION_SECRET: 's', ANON_BUILDS_PER_IP_PER_HOUR: '2', ...env }),
+    store: new MemoryStore(),
+    now: () => NOW,
+    getServerToken: async () => 'server',
+    verifyTurnstile: async (_secret, token) => token === 'good',
+    budget: { remaining: Infinity, resetAt: 0 },
+    build: async (token, login, year, opts) => {
+      builds.push({ token, login, year, opts });
+      return { data: snapshot(login, year, opts), rateLimit: { remaining: 4000, resetAt: '2026-06-01T13:00:00Z' } };
+    },
+    ...overrides
+  };
+  return { deps, builds };
+}
+
+const snapshot = (login, year, { generatedAt = NOW.toISOString(), partialYear = true, claimed = null } = {}) =>
+  ({ schemaVersion: SCHEMA_VERSION, generatedAt, partialYear, claimed, year, user: { login } });
+
+const req = (login, year, { ip = '1.2.3.4', headers = {} } = {}) => ({
+  params: { login, year: String(year) },
+  headers: new Headers({ 'x-forwarded-for': ip, ...headers })
+});
+
+test('rejects invalid handles and years', async () => {
+  const { deps } = makeDeps();
+  assert.equal((await getRewind(req('bad--name', 2026), {}, deps)).status, 400);
+  assert.equal((await getRewind(req('octocat', 2031), {}, deps)).status, 400);
+});
+
+test('builds once, then serves the cached snapshot without calling GitHub', async () => {
+  const { deps, builds } = makeDeps();
+  const first = await getRewind(req('OctoCat', 2026), {}, deps);
+  assert.equal(first.status, 200);
+  const second = await getRewind(req('octocat', 2026, { ip: '9.9.9.9' }), {}, deps);
+  assert.equal(second.status, 200);
+  assert.equal(builds.length, 1);
+  assert.match(second.headers['Cache-Control'], /public/);
+});
+
+test('completed years are cached indefinitely, current year expires', async () => {
+  const { deps, builds } = makeDeps();
+  await deps.store.putSnapshot('old', 2025, snapshot('old', 2025, { generatedAt: '2026-01-10T00:00:00Z', partialYear: false }));
+  await deps.store.putSnapshot('new', 2026, snapshot('new', 2026, { generatedAt: '2026-05-31T00:00:00Z' }));
+  await getRewind(req('old', 2025), {}, deps);
+  await getRewind(req('new', 2026), {}, deps);
+  assert.deepEqual(builds.map(b => b.login), ['new']);
+});
+
+test('per-IP limit returns 429 for new cities but still serves stale ones', async () => {
+  const { deps } = makeDeps();
+  await getRewind(req('a', 2026), {}, deps);
+  await getRewind(req('b', 2026), {}, deps);
+  const limited = await getRewind(req('c', 2026), {}, deps);
+  assert.equal(limited.status, 429);
+  await deps.store.putSnapshot('d', 2026, snapshot('d', 2026, { generatedAt: '2026-01-01T00:00:00Z' }));
+  const stale = await getRewind(req('d', 2026), {}, deps);
+  assert.equal(stale.status, 200);
+  assert.equal(stale.headers['X-Rewind-Stale'], '1');
+});
+
+test('low GraphQL budget pauses anonymous builds', async () => {
+  const { deps } = makeDeps();
+  deps.budget = { remaining: 10, resetAt: NOW.getTime() + 60_000 };
+  assert.equal((await getRewind(req('a', 2026), {}, deps)).status, 503);
+});
+
+test('Turnstile is required for new builds when configured', async () => {
+  const { deps, builds } = makeDeps({ TURNSTILE_SECRET_KEY: 'x' });
+  assert.equal((await getRewind(req('a', 2026), {}, deps)).status, 401);
+  assert.equal((await getRewind(req('a', 2026, { headers: { 'x-turnstile-token': 'bad' } }), {}, deps)).status, 401);
+  assert.equal((await getRewind(req('a', 2026, { headers: { 'x-turnstile-token': 'good' } }), {}, deps)).status, 200);
+  assert.equal(builds.length, 1);
+});
+
+test('opted-out users are not rebuilt anonymously', async () => {
+  const { deps, builds } = makeDeps();
+  await deps.store.putSnapshot('gone', OPT_OUT_KEY, { optedOutAt: NOW.toISOString() });
+  assert.equal((await getRewind(req('gone', 2026), {}, deps)).status, 410);
+  assert.equal(builds.length, 0);
+});
+
+test('anonymous rebuilds keep the claimed marker', async () => {
+  const { deps, builds } = makeDeps();
+  await deps.store.putSnapshot('me', 2026, snapshot('me', 2026, { generatedAt: '2026-01-01T00:00:00Z', claimed: '2026-01-01T00:00:00Z' }));
+  await getRewind(req('me', 2026), {}, deps);
+  assert.equal(builds[0].opts.claimed, '2026-01-01T00:00:00Z');
+});
+
+test('maps GitHub errors to HTTP statuses', async () => {
+  const { deps } = makeDeps({}, { build: async () => { throw new GitHubError('nope', 404, 'not-found'); } });
+  const res = await getRewind(req('ghost', 2026), {}, deps);
+  assert.equal(res.status, 404);
+  assert.equal(res.jsonBody.error, 'not-found');
+});
