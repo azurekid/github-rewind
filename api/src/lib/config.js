@@ -27,7 +27,8 @@ export function getConfig(env = process.env) {
     anonBuildsPerIpPerHour: int(env.ANON_BUILDS_PER_IP_PER_HOUR, 10),
     anonBuildsPerHour: int(env.ANON_BUILDS_PER_HOUR, 300),
     minGraphqlRemaining: int(env.MIN_GRAPHQL_REMAINING, 500),
-    currentYearTtlHours: int(env.CURRENT_YEAR_TTL_HOURS, 6)
+    // Current-year cities are rebuilt at most once a month (signing in always rebuilds); past years never change.
+    currentYearTtlHours: int(env.CURRENT_YEAR_TTL_HOURS, 30 * 24)
   };
 }
 

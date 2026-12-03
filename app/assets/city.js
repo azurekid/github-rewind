@@ -1397,9 +1397,10 @@ function cutRect(x, px, py, w, h, c) {
   x.moveTo(px, py); x.lineTo(px + w - c, py); x.lineTo(px + w, py + c); x.lineTo(px + w, py + h); x.lineTo(px + c, py + h); x.lineTo(px, py + h - c); x.closePath();
 }
 
-// Every card angle shows the whole city; the first one is the entrance view across the wet plaza.
+// Every card angle shows the whole city. The first is the starter screen's view across the wet plaza (where its dolly
+// ends), framed exactly like it; the landscape cards shift the others right to make room for the numbers.
 const CARD_SHOTS = [
-  () => ({ pos: v3(0, 5, 150), target: v3(0, 3, -20) }),
+  () => ({ pos: v3(0, 4.6, 120), target: v3(0, 0.4, -28), centered: true }),
   () => ({ pos: v3(-98, 88, 116), target: v3(8, 0, -6) }),
   () => ({ pos: v3(2, 178, 30), target: v3(0, 0, 0) }),
   () => ({ pos: v3(0, 2.4, 200), target: v3(0, 22, 0) }),
@@ -1645,7 +1646,7 @@ function drawLandscapeOverlay(x) {
   x.fillStyle = PALETTE.c;
   x.font = '700 26px Rajdhani';
   x.fillText(`COMMIT CITY // ${cardPeriod()}`, 60, 190);
-  drawMissionStamp(x, 1300, 132, 92);
+  drawMissionStamp(x, 1340, 100, 72);
 
   const row = 224;
   drawAvatar(x, 56, row, 112);
@@ -1672,7 +1673,8 @@ function drawLandscapeOverlay(x) {
 function drawLandscape(x) {
   x.fillStyle = '#05060a';
   x.fillRect(0, 0, LANDSCAPE.w, LANDSCAPE.h);
-  if (webgl) shootCity(x, 0, 0, LANDSCAPE.w, LANDSCAPE.h, CARD_SHOTS[cardAngle.index](), { shiftX: LANDSCAPE.shiftX });
+  const shot = CARD_SHOTS[cardAngle.index]();
+  if (webgl) shootCity(x, 0, 0, LANDSCAPE.w, LANDSCAPE.h, shot, { shiftX: shot.centered ? 0 : LANDSCAPE.shiftX });
   drawLandscapeOverlay(x);
 }
 
@@ -1764,7 +1766,7 @@ async function recordGif(signal, onProgress) {
           fx.drawImage(overlay, 0, 0);
           batch.push(fx.getImageData(0, 0, GIF.w, GIF.h).data.buffer);
         }
-      }, { shiftX: LANDSCAPE.shiftX, grain: false });
+      }, { shiftX: shot.centered ? 0 : LANDSCAPE.shiftX, grain: false });
       worker.postMessage({ type: 'frames', frames: batch }, batch);
       await new Promise(resolve => setTimeout(resolve, 0));
     }
@@ -1777,45 +1779,71 @@ async function recordGif(signal, onProgress) {
 
 /* ---------- Share dialog ---------- */
 const SHARE_FORMATS = {
-  landscape: { file: 'landscape.png', type: 'image/png', button: 'Download PNG' },
-  gif: { file: 'animated.gif', type: 'image/gif', button: 'Download GIF' },
-  portrait: { file: 'portrait.png', type: 'image/png', button: 'Download PNG' }
+  gif: { file: 'animated.gif', button: 'Download GIF', label: 'GIF' },
+  landscape: { file: 'landscape.png', button: 'Download PNG', label: 'card' },
+  portrait: { file: 'portrait.png', button: 'Download PNG', label: 'card' }
 };
 const ME_KEY = 'rewind:me';
-const share = { format: 'landscape', gif: null, job: null, text: null };
+// Rendered cards per format, kept while the angle stays the same: { blob, angle }.
+const share = { format: 'gif', files: {}, job: null };
 
 const shareUrl = () => (demo ? `${location.origin}/` : `${location.origin}${cityPath(D.user.login, D.year)}`);
 const shareFileName = () => `${D.user.login}-commit-city-${D.year}-${SHARE_FORMATS[share.format].file}`;
+const currentCard = () => { const f = share.files[share.format]; return f?.angle === cardAngle.index ? f.blob : null; };
+const cardFile = blob => new File([blob], shareFileName(), { type: blob.type });
 function isMyCity() {
   try { return !demo && sessionStorage.getItem(ME_KEY) === D.user.login.toLowerCase(); } catch { return false; }
 }
 
-const postTitle = () => (demo ? 'Commit City: your GitHub year as a neon city you can walk through' : `${isMyCity() ? 'My' : `${D.user.login}'s`} ${D.year} on GitHub, rebuilt as a neon city`);
-
-function defaultPostText() {
-  const tags = '#GitHubRewind #CommitCity #azurekid';
-  if (demo) return `Your GitHub year, rebuilt as a neon city you can walk through. Every tower is a day of commits. Build yours:\n${shareUrl()}\n\n${tags}`;
+// The post that goes with the card. Not shown: the social buttons fill it in (or copy it) for the user.
+const postTitle = () => (demo ? 'Commit City: your GitHub year as a neon city you can walk through' : `${isMyCity() ? 'My' : `${D.user.login}'s`} ${D.year} on GitHub, rebuilt as a neon Commit City`);
+function postText() {
+  const tags = '#CommitCity #GitHubRewind #azurekid';
+  if (demo) return `Turn your GitHub year into a neon Commit City you can walk through: every tower is a day of commits 🌆\n\nBuild your Commit City: ${shareUrl()}\n\n${tags}`;
   const stats = `${fmt(D.total)} contributions · ${D.activeDays} active days · ${D.streak.longest}-day streak`;
-  return `${postTitle()} 🌆\n${stats}.\n\nWalk the streets: ${shareUrl()}\n\n${tags}`;
+  return `${postTitle()} 🌆\n${stats}.\n\nWalk the streets and build your own Commit City: ${shareUrl()}\n\n${tags}`;
 }
 
 // Sites that take a prefilled post. Facebook only takes the link; Reddit a link and a title.
 const SOCIAL = {
-  x: text => `https://x.com/intent/post?text=${encodeURIComponent(text)}`,
-  linkedin: text => `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(text)}`,
-  bluesky: text => `https://bsky.app/intent/compose?text=${encodeURIComponent(text)}`,
-  threads: text => `https://www.threads.net/intent/post?text=${encodeURIComponent(text)}`,
-  facebook: () => `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl())}`,
-  reddit: () => `https://www.reddit.com/submit?url=${encodeURIComponent(shareUrl())}&title=${encodeURIComponent(postTitle())}`,
-  whatsapp: text => `https://wa.me/?text=${encodeURIComponent(text)}`
+  x: { name: 'X', url: text => `https://x.com/intent/post?text=${encodeURIComponent(text)}` },
+  linkedin: { name: 'LinkedIn', url: text => `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(text)}` },
+  bluesky: { name: 'Bluesky', url: text => `https://bsky.app/intent/compose?text=${encodeURIComponent(text)}` },
+  threads: { name: 'Threads', url: text => `https://www.threads.net/intent/post?text=${encodeURIComponent(text)}` },
+  facebook: { name: 'Facebook', url: () => `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl())}`, noText: true },
+  reddit: { name: 'Reddit', url: () => `https://www.reddit.com/submit?url=${encodeURIComponent(shareUrl())}&title=${encodeURIComponent(postTitle())}`, noText: true },
+  whatsapp: { name: 'WhatsApp', url: text => `https://wa.me/?text=${encodeURIComponent(text)}` }
 };
-function updateSocialLinks() {
-  const text = $('#share-text').value;
-  $$('[data-social]').forEach(a => { a.href = SOCIAL[a.dataset.social](text); });
+const touchDevice = matchMedia('(pointer: coarse)').matches;
+
+// Share links can only carry text, never a file. So on phones the button hands the card and the text to the system
+// share sheet (the X, LinkedIn, … apps attach it); on computers it opens the site's composer with the text filled in,
+// and downloads the card at the same moment, ready to drop into the post.
+function shareTo(event) {
+  const site = SOCIAL[event.currentTarget.dataset.social];
+  const blob = currentCard();
+  const text = postText();
+  if (blob && touchDevice && navigator.canShare?.({ files: [cardFile(blob)] })) {
+    event.preventDefault();
+    navigator.share({ files: [cardFile(blob)], text, title: 'Commit City' })
+      .catch(e => { if (e.name !== 'AbortError') shareStatus(`Could not share: ${e.message}`); });
+    return;
+  }
+  navigator.clipboard?.writeText(text).catch(() => {});
+  if (!blob) { shareStatus(`Opening ${site.name}. The text is copied.`); return; }
+  saveFile(blob);
+  const what = SHARE_FORMATS[share.format].label;
+  shareStatus(site.noText
+    ? `${site.name} is opening, your ${what} is downloading and the post text is copied: drop the ${what} in and paste the text.`
+    : `${site.name} is opening with the post filled in, and your ${what} is downloading: drag it into the post.`);
 }
 
 const shareStatus = text => { $('#share-status').textContent = text; };
-const shareReady = ready => { $('#download-card').disabled = !ready; $('#native-share').disabled = !ready; };
+function shareReady(ready) {
+  $('#download-card').disabled = !ready;
+  $('#native-share').disabled = !ready;
+  $('#share .share-social').classList.toggle('waiting', !ready);
+}
 
 function showGif(blob) {
   const img = $('#card-gif');
@@ -1826,20 +1854,22 @@ function showGif(blob) {
   $('#card').hidden = true;
 }
 
+const sizeLabel = blob => `${(blob.size / 1048576).toFixed(1)} MB`;
+
 async function renderShare() {
   share.job?.abort();
   const job = share.job = new AbortController();
   const format = share.format;
-  const body = $('#share .share-body');
-  body.dataset.format = format;
+  const angle = cardAngle.index;
+  $('#share .share-body').dataset.format = format;
   $('#download-card').textContent = SHARE_FORMATS[format].button;
   $$('#share [name="card-format"]').forEach(r => { r.checked = r.value === format; });
   const rec = $('#card-rec');
   try {
-    if (format === 'gif' && share.gif?.angle === cardAngle.index) {
-      showGif(share.gif.blob);
+    if (format === 'gif' && currentCard()) {
+      showGif(currentCard());
       shareReady(true);
-      shareStatus(`Animated GIF · ${(share.gif.blob.size / 1048576).toFixed(1)} MB`);
+      shareStatus(`Animated GIF · ${sizeLabel(currentCard())}`);
       return;
     }
     $('#card-gif').hidden = true;
@@ -1848,16 +1878,24 @@ async function renderShare() {
     shareStatus('Rendering…');
     await drawCard(format === 'portrait' ? 'portrait' : 'landscape');
     if (job.signal.aborted) return;
-    if (format !== 'gif') { shareReady(true); shareStatus(''); return; }
+    if (format !== 'gif') {
+      const blob = await new Promise(resolve => $('#card').toBlob(resolve, 'image/png'));
+      if (job.signal.aborted) return;
+      if (!blob) throw new Error('export failed');
+      share.files[format] = { blob, angle };
+      shareReady(true);
+      shareStatus('');
+      return;
+    }
     if (!webgl) throw new Error('animation needs WebGL');
     rec.hidden = false;
-    const progress = p => { rec.lastChild.textContent = ` ${Math.round(p * 100)}%`; shareStatus(`Recording ${GIF.frames} frames…`); };
+    const progress = p => { rec.lastChild.textContent = ` ${Math.round(p * 100)}%`; shareStatus('Recording the city at night…'); };
     progress(0);
     const blob = await recordGif(job.signal, progress);
-    share.gif = { blob, angle: cardAngle.index };
+    share.files.gif = { blob, angle };
     showGif(blob);
     shareReady(true);
-    shareStatus(`Animated GIF · ${(blob.size / 1048576).toFixed(1)} MB`);
+    shareStatus(`Animated GIF · ${sizeLabel(blob)}`);
   } catch (e) {
     if (!job.signal.aborted) shareStatus(`Could not render: ${e.message}`);
   } finally {
@@ -1870,44 +1908,38 @@ function openShare(trigger) {
   setPlaying(false);
   cardAngle.index = 0;
   cardAngle.queue = [];
-  if (share.text === null) share.text = $('#share-text').value = defaultPostText();
-  updateSocialLinks();
+  const text = postText();
+  $$('[data-social]').forEach(a => { a.href = SOCIAL[a.dataset.social].url(text); });
   $('#share').showModal();
   $('#share-close').focus();
   renderShare();
 }
 
-async function shareBlob() {
-  if (share.format === 'gif') return share.gif?.blob ?? null;
-  return new Promise(resolve => $('#card').toBlob(resolve, 'image/png'));
+function saveFile(blob) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: shareFileName() });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-async function downloadCard() {
-  try {
-    const blob = await shareBlob();
-    if (!blob) { shareStatus('Export failed. Try again.'); return; }
-    const url = URL.createObjectURL(blob);
-    const a = Object.assign(document.createElement('a'), { href: url, download: shareFileName() });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
-    shareStatus('Saved. Check your downloads, then attach it to your post.');
-  } catch {
-    shareStatus('Export blocked by image security. Try a new angle.');
-  }
+function downloadCard() {
+  const blob = currentCard();
+  if (!blob) { shareStatus('Still rendering. Try again in a moment.'); return; }
+  saveFile(blob);
+  shareStatus('Saved. Check your downloads, then attach it to your post.');
 }
 
-// The system share sheet (mostly phones): sends the image file and the post text straight to an app.
+// The system share sheet (phones, and some desktops): sends the card and the post text straight to an app.
 const canShareFiles = () => {
-  try { return Boolean(navigator.canShare?.({ files: [new File([''], 'card.png', { type: 'image/png' })] })); } catch { return false; }
+  try { return Boolean(navigator.canShare?.({ files: [new File([''], 'card.gif', { type: 'image/gif' })] })); } catch { return false; }
 };
 async function nativeShare() {
+  const blob = currentCard();
+  if (!blob) return;
   try {
-    const blob = await shareBlob();
-    if (!blob) return;
-    const file = new File([blob], shareFileName(), { type: SHARE_FORMATS[share.format].type });
-    await navigator.share({ files: [file], text: $('#share-text').value, title: 'Commit City' });
+    await navigator.share({ files: [cardFile(blob)], text: postText(), title: 'Commit City' });
   } catch (e) {
     if (e.name !== 'AbortError') shareStatus(`Could not share: ${e.message}`);
   }
@@ -2086,8 +2118,7 @@ async function main() {
   $('#native-share').hidden = !canShareFiles();
   $('#native-share').addEventListener('click', nativeShare);
   $('#rerender-card').addEventListener('click', () => { nextCardAngle(); renderShare(); });
-  $('#share-text').addEventListener('input', () => { share.text = $('#share-text').value; updateSocialLinks(); });
-  $('#copy-text').addEventListener('click', () => copyToClipboard($('#share-text').value, 'Post text copied.'));
+  $$('[data-social]').forEach(a => a.addEventListener('click', shareTo));
   $('#copy-link').addEventListener('click', () => copyToClipboard(shareUrl(), 'Link copied.'));
   addEventListener('pointermove', onPointerMove);
   addEventListener('keydown', e => {

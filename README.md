@@ -29,7 +29,7 @@ After "Sign in with GitHub", the callback only exchanges the code and redirects 
 | --- | --- | --- |
 | Signed-in user building their own city | The user's own token (5,000 points/hour each), revoked right after | None |
 | Anyone opening a share link | No GitHub call: served from the stored snapshot | None |
-| Anonymous lookup of a handle | GitHub App installation token, then cached | One build per handle per 6 hours (past years: once) |
+| Anonymous lookup of a handle | GitHub App installation token, then cached | One build per handle per 30 days (past years: once) |
 
 Anonymous builds are additionally protected by a per-IP limit (hashed IPs), a global hourly cap, a pause when the server's GraphQL budget runs low, and optionally [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/). When a limit is hit, an existing (stale) city is still served.
 
@@ -116,7 +116,7 @@ npm test
 | `ANON_BUILDS_PER_IP_PER_HOUR` | Per-IP anonymous build limit | 10 |
 | `ANON_BUILDS_PER_HOUR` | Global anonymous build cap | 300 |
 | `MIN_GRAPHQL_REMAINING` | Pause anonymous builds below this GraphQL budget | 500 |
-| `CURRENT_YEAR_TTL_HOURS` | Refresh interval for the current year's snapshots | 6 |
+| `CURRENT_YEAR_TTL_HOURS` | How long a current-year city is served before an anonymous visit rebuilds it (signing in always rebuilds) | 720 (30 days) |
 
 ## Privacy
 
@@ -139,16 +139,19 @@ npm test
 
 | Format | Size | Notes |
 | --- | --- | --- |
-| Landscape PNG | 1600 × 900 (16:9) | Shows uncropped on X, LinkedIn, Bluesky and Facebook. The city sits right of center; the player and numbers on the left. |
-| Animated GIF | 960 × 540 (16:9), 5 s loop | Rendered from a fixed camera, so only the lights, signs, billboards, traffic and rain move; all the blinking repeats within 5 s, so it loops cleanly. Typically 1–3.5 MB. |
+| Animated GIF (default) | 960 × 540 (16:9), 5 s loop | Rendered from a fixed camera, so only the lights, signs, billboards, traffic and rain move; all the blinking repeats within 5 s, so it loops cleanly. Typically 1–3.5 MB. |
+| Landscape PNG | 1600 × 900 (16:9) | Shows uncropped on X, LinkedIn, Bluesky and Facebook. The player and numbers sit on the left. |
 | Portrait PNG | 1080 × 1350 (4:5) | For feeds that favour tall images (Instagram, LinkedIn mobile). |
 
-- Every card is a fresh, clean render (no tour highlights). It opens on the entrance view across the wet plaza; **New angle** picks a different one of nine shots each time, without repeats until all have been used.
+- Every card is a fresh, clean render (no tour highlights). It opens on the starter screen's view across the wet plaza, framed the same way; **New angle** picks a different one of nine shots each time, without repeats until all have been used (landscape cards shift those right, to make room for the numbers).
 - The GIF is rendered in the browser: frames come from the WebGL scene and stream to a Web Worker that encodes them with [gifenc](https://github.com/mattdesl/gifenc), loaded from jsDelivr like Three.js. It uses one palette, ordered dithering, and stores only pixels that visibly change between frames.
 - All cards carry "BUILT BY @AZUREKID" and the city's link.
-- **Post text** is prefilled (editable) with the year's headline and `#GitHubRewind #CommitCity #azurekid`. The **X, LinkedIn, Bluesky, Threads, Facebook, Reddit and WhatsApp** buttons open each site's composer with it; Facebook and Reddit only take the link. Social sites can't attach an image from a link, so download the card first and add it to the post. On phones, **Share…** sends the image and text to any app through the system share sheet.
+- **Post on X, LinkedIn, Bluesky, Threads, Facebook, Reddit or WhatsApp:** the post text is written for you (the year's headline, a line about Commit City, the link, and `#CommitCity #GitHubRewind #azurekid`) and is not shown. A share link can only carry text, never a file, so:
+  - on phones and tablets, the button opens the system share sheet with the card *and* the text; pick the app and the card is attached;
+  - on computers, the button opens the site's composer with the text filled in (Facebook and Reddit only take the link, so the text is also copied) and downloads the card at the same moment, ready to drag into the post.
+- **Share…** sends the card and text through the system share sheet wherever the browser supports it.
 
-**Link previews (SEO):** `index.html` is served as an app shell whose `<!-- meta:start -->` block the server replaces per page (`api/src/handlers/page.js`). City pages get a title like *@octocat's Commit City 2026*, a description with the year's numbers, a canonical URL, and Open Graph and Twitter card tags. The preview image is `assets/og.jpg` (the entrance view), or for a city whose owner signed in, that city's own entrance shot: after sign-in the browser renders it (1200 × 630 JPEG) and uploads it to `PUT /api/card/{login}/{year}`. Uploads are owner-only, JPEG-only, at most 600 KB and rate-limited. Removed cities fall back to the defaults with `noindex`. `robots.txt` keeps crawlers out of `/api/`. Only stored data is read: rendering meta tags never calls GitHub.
+**Link previews (SEO):** `index.html` is served as an app shell whose `<!-- meta:start -->` block the server replaces per page (`api/src/handlers/page.js`). City pages get a title like *@octocat's Commit City 2026*, a description with the year's numbers, a canonical URL, and Open Graph and Twitter card tags. The preview image is `assets/og.jpg` (the starter screen's view), or for a city whose owner signed in, that city's own entrance shot: after sign-in the browser renders it (1200 × 630 JPEG) and uploads it to `PUT /api/card/{login}/{year}`. Uploads are owner-only, JPEG-only, at most 600 KB and rate-limited. Removed cities fall back to the defaults with `noindex`. `robots.txt` keeps crawlers out of `/api/`. Only stored data is read: rendering meta tags never calls GitHub.
 
 ## What the numbers mean
 

@@ -51,13 +51,13 @@ test('builds once, then serves the cached snapshot without calling GitHub', asyn
   assert.match(second.headers['Cache-Control'], /public/);
 });
 
-test('completed years are cached indefinitely, current year expires', async () => {
+test('completed years are cached indefinitely, the current year for 30 days', async () => {
   const { deps, builds } = makeDeps();
   await deps.store.putSnapshot('old', 2025, snapshot('old', 2025, { generatedAt: '2026-01-10T00:00:00Z', partialYear: false }));
-  await deps.store.putSnapshot('new', 2026, snapshot('new', 2026, { generatedAt: '2026-05-31T00:00:00Z' }));
-  await getRewind(req('old', 2025), {}, deps);
-  await getRewind(req('new', 2026), {}, deps);
-  assert.deepEqual(builds.map(b => b.login), ['new']);
+  await deps.store.putSnapshot('recent', 2026, snapshot('recent', 2026, { generatedAt: '2026-05-05T00:00:00Z' }));
+  await deps.store.putSnapshot('expired', 2026, snapshot('expired', 2026, { generatedAt: '2026-04-30T00:00:00Z' }));
+  for (const login of ['old', 'recent', 'expired']) await getRewind(req(login, login === 'old' ? 2025 : 2026), {}, deps);
+  assert.deepEqual(builds.map(b => b.login), ['expired']);
 });
 
 test('per-IP limit returns 429 for new cities but still serves stale ones', async () => {

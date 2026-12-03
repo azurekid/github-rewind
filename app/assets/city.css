@@ -243,9 +243,8 @@ dialog#share { width: min(78rem, calc(100vw - 2rem)); }
 .share-formats input:focus-visible + span { outline: .125rem solid var(--c); outline-offset: .125rem; }
 .share-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .share-actions .cp-btn:disabled { opacity: .45; cursor: progress; }
-.share-text { width: 100%; min-height: 7.5rem; resize: vertical; padding: .625rem .75rem; border: .0625rem solid rgba(255, 255, 255, .14); border-left: .125rem solid var(--c); background: rgba(0, 0, 0, .45); color: var(--ink); font: .8125rem/1.5 var(--mono); }
-.share-text:focus-visible { outline: .125rem solid var(--c); outline-offset: .125rem; }
-.share-social { display: grid; grid-template-columns: repeat(3, 1fr); gap: .375rem; }
+.share-social { display: grid; grid-template-columns: repeat(4, 1fr); gap: .375rem; }
+.share-social.waiting a { opacity: .45; pointer-events: none; }
 .share-social a, .share-copy { display: flex; align-items: center; justify-content: center; padding: .5rem .375rem; border: .0625rem solid rgba(255, 255, 255, .16); background: none; color: var(--ink); font: 700 .75rem var(--hud); letter-spacing: .09375rem; text-transform: uppercase; text-decoration: none; cursor: pointer; }
 .share-social a:hover, .share-social a:focus-visible, .share-copy:hover, .share-copy:focus-visible { border-color: var(--c); color: var(--c); outline: none; }
 .share-copy { border-style: dashed; }
@@ -345,6 +344,7 @@ dialog#share { width: min(78rem, calc(100vw - 2rem)); }
   .lead { font-size: 1rem; }
   .hud-actions #open-share { display: none; }
   .loader-logo { font-size: 3rem; }
+  .share-social { grid-template-columns: repeat(3, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -427,7 +427,6 @@ dialog#share { width: min(78rem, calc(100vw - 2rem)); }
   dialog { max-height: calc(100dvh - 1rem); }
   .share-body, .share-body[data-format="portrait"] { grid-template-columns: 1fr 1fr; padding: .75rem 1.25rem 1.25rem; gap: 1rem; }
   .share-body[data-format="portrait"] #card { max-height: 62dvh; }
-  .share-text { min-height: 4.5rem; }
   .share-head { padding: .875rem 1.25rem 0; }
   .share-head h2 { font-size: 1.5rem; }
   .loader-logo { font-size: 2.75rem; }

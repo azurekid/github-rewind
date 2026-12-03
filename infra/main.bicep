@@ -5,7 +5,7 @@ targetScope = 'resourceGroup'
 @description('Web app name. It becomes the public hostname https://<name>.azurewebsites.net, so it must be globally unique.')
 @minLength(2)
 @maxLength(60)
-param name string = 'github-rewind'
+param name string = 'commit-city'
 
 @description('Region for all resources.')
 param location string = resourceGroup().location

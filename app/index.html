@@ -144,7 +144,7 @@
       <div><div class="panel-tag">// EXPORT</div><h2 id="share-title">Your city, frame-ready.</h2></div>
       <button class="icon-btn" id="share-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
-    <div class="share-body" data-format="landscape">
+    <div class="share-body" data-format="gif">
       <div class="share-preview">
         <canvas id="card" width="1600" height="900" role="img" aria-label="Share card preview"></canvas>
         <img id="card-gif" alt="Animated share card preview" hidden>
@@ -153,18 +153,17 @@
       <div class="share-side">
         <fieldset class="share-formats">
           <legend class="share-label">Format</legend>
-          <label><input type="radio" name="card-format" value="landscape" checked><span>Landscape<small>16:9 · PNG</small></span></label>
-          <label><input type="radio" name="card-format" value="gif"><span>Animated<small>16:9 · GIF</small></span></label>
+          <label><input type="radio" name="card-format" value="gif" checked><span>Animated<small>16:9 · GIF</small></span></label>
+          <label><input type="radio" name="card-format" value="landscape"><span>Landscape<small>16:9 · PNG</small></span></label>
           <label><input type="radio" name="card-format" value="portrait"><span>Portrait<small>4:5 · PNG</small></span></label>
         </fieldset>
         <div class="share-actions">
-          <button class="cp-btn" id="download-card">Download PNG</button>
+          <button class="cp-btn" id="download-card">Download GIF</button>
           <button class="cp-btn ghost" id="native-share" hidden>Share…</button>
           <button class="cp-btn ghost" id="rerender-card">New angle</button>
         </div>
-        <label class="share-label" for="share-text">Post text</label>
-        <textarea id="share-text" class="share-text" rows="6" maxlength="1000" spellcheck="true"></textarea>
-        <div class="share-social" aria-label="Post on">
+        <div class="share-label" id="post-on">Post on</div>
+        <div class="share-social" role="group" aria-labelledby="post-on">
           <a data-social="x" target="_blank" rel="noopener noreferrer">X</a>
           <a data-social="linkedin" target="_blank" rel="noopener noreferrer">LinkedIn</a>
           <a data-social="bluesky" target="_blank" rel="noopener noreferrer">Bluesky</a>
@@ -172,10 +171,9 @@
           <a data-social="facebook" target="_blank" rel="noopener noreferrer">Facebook</a>
           <a data-social="reddit" target="_blank" rel="noopener noreferrer">Reddit</a>
           <a data-social="whatsapp" target="_blank" rel="noopener noreferrer">WhatsApp</a>
-          <button type="button" class="share-copy" id="copy-text">Copy text</button>
           <button type="button" class="share-copy" id="copy-link">Copy link</button>
         </div>
-        <p class="fine">Social sites can't pick up an image from a share link. Download the card (or use Share… on your phone) and attach it to your post. The link on its own shows a preview image.</p>
+        <p class="fine">Each button opens a post about your Commit City with the text filled in. On a phone the card goes straight into the app; on a computer it downloads at the same moment, ready to drag into the post.</p>
         <p class="fine" id="share-status" role="status"></p>
       </div>
     </div>
