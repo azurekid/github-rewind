@@ -6,6 +6,18 @@ const TABLE = 'ratelimits';
 const blobName = (login, year) => `${login.toLowerCase()}/${year}.json`;
 // Link-preview images sit next to the snapshots, so removing a city removes them too.
 const imageName = (login, year) => `${login.toLowerCase()}/${year}.jpg`;
+// Only "<login>/<year>.json" is a city; the opt-out marker and preview images share the prefix.
+const CITY_RE = /^([^/]+)\/(\d{4})\.json$/;
+
+// What the scoreboard needs from a city. Azure keeps it as blob metadata, so listing never downloads snapshots.
+const cityEntry = (key, year, data) => ({
+  login: String(data?.user?.login || key),
+  year: Number(year),
+  commits: Number(data?.counts?.commits) || 0,
+  total: Number(data?.total) || 0,
+  avatar: typeof data?.user?.avatar_url === 'string' ? data.user.avatar_url : null
+});
+const toMetadata = entry => ({ login: entry.login, commits: String(entry.commits), total: String(entry.total), ...(entry.avatar ? { avatar: entry.avatar } : {}) });
 
 // Azure Storage: snapshots as blobs, rate-limit counters as table entities.
 class AzureStore {
@@ -40,8 +52,33 @@ class AzureStore {
     await this.init();
     const body = JSON.stringify(data);
     await this.container.getBlockBlobClient(blobName(login, year)).upload(body, Buffer.byteLength(body), {
-      blobHTTPHeaders: { blobContentType: 'application/json' }
+      blobHTTPHeaders: { blobContentType: 'application/json' },
+      ...(/^\d{4}$/.test(String(year)) ? { metadata: toMetadata(cityEntry(login, year, data)) } : {})
     });
+  }
+
+  async listCities() {
+    await this.init();
+    const out = [];
+    for await (const blob of this.container.listBlobsFlat({ includeMetadata: true })) {
+      const m = blob.name.match(CITY_RE);
+      if (!m) continue;
+      const meta = blob.metadata || {};
+      if (meta.commits !== undefined) {
+        out.push({ login: meta.login || m[1], year: Number(m[2]), commits: Number(meta.commits) || 0, total: Number(meta.total) || 0, avatar: meta.avatar || null });
+        continue;
+      }
+      // Cities stored before the metadata existed: read once, then tag them so the next listing is cheap.
+      const blobClient = this.container.getBlockBlobClient(blob.name);
+      try {
+        const entry = cityEntry(m[1], m[2], JSON.parse((await blobClient.downloadToBuffer()).toString('utf8')));
+        out.push(entry);
+        await blobClient.setMetadata(toMetadata(entry)).catch(() => {});
+      } catch (e) {
+        if (e.statusCode !== 404) throw e;
+      }
+    }
+    return out;
   }
 
   async deleteSnapshot(login, year) {
@@ -126,6 +163,18 @@ class LocalStore {
     await rm(this.file(login, year), { force: true });
   }
 
+  async listCities() {
+    const out = [];
+    for (const dir of await readdir(this.dir).catch(() => [])) {
+      for (const file of await readdir(path.join(this.dir, dir)).catch(() => [])) {
+        const m = `${dir}/${file}`.match(CITY_RE);
+        if (!m) continue;
+        try { out.push(cityEntry(m[1], m[2], JSON.parse(await readFile(path.join(this.dir, dir, file), 'utf8')))); } catch { /* unreadable or removed meanwhile */ }
+      }
+    }
+    return out;
+  }
+
   async putImage(login, year, buffer) {
     const f = path.join(this.dir, imageName(login, year));
     await mkdir(path.dirname(f), { recursive: true });
@@ -161,6 +210,9 @@ export class MemoryStore extends LocalStore {
   async getSnapshot(login, year) { return structuredClone(this.snapshots.get(blobName(login, year)) ?? null); }
   async putSnapshot(login, year, data) { this.snapshots.set(blobName(login, year), structuredClone(data)); }
   async deleteSnapshot(login, year) { this.snapshots.delete(blobName(login, year)); }
+  async listCities() {
+    return [...this.snapshots].flatMap(([k, v]) => { const m = k.match(CITY_RE); return m ? [cityEntry(m[1], m[2], v)] : []; });
+  }
   async putImage(login, year, buffer) { this.snapshots.set(imageName(login, year), Buffer.from(buffer)); }
   async getImage(login, year) { return this.snapshots.get(imageName(login, year)) ?? null; }
   async hasImage(login, year) { return this.snapshots.has(imageName(login, year)); }
