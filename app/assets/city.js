@@ -57,6 +57,24 @@ async function loadConfig() {
   } catch { /* static hosting without the API: lookups will report the error */ }
 }
 
+// Cities built so far and the top committers among their builders; shown on the demo city only.
+let STATS = null;
+async function loadStats() {
+  try {
+    const res = await fetch('/api/stats');
+    if (res.ok) STATS = await res.json();
+  } catch { /* static hosting without the API: the demo just shows its profile */ }
+}
+
+function scoreboardWidget() {
+  const board = STATS.scoreboard || [];
+  const avatar = url => (url ? `<img src="${esc(url)}${url.includes('?') ? '&' : '?'}s=48" alt="" crossorigin="anonymous">` : '');
+  return `<div class="panel-tag">// SCOREBOARD · TOP COMMITTERS</div>
+    <div class="stat-grid"><div class="stat"><b>${fmt(STATS.cities)}</b><span>${STATS.cities === 1 ? 'City' : 'Cities'} built</span></div><div class="stat"><b>${fmt(STATS.players)}</b><span>${STATS.players === 1 ? 'Builder' : 'Builders'}</span></div></div>
+    ${board.length ? `<ol class="rank scoreboard" style="margin-top:.625rem">${board.map((p, i) => `<li><span class="n">${String(i + 1).padStart(2, '0')}</span><a class="name" href="${cityPath(p.login, p.year)}" title="@${esc(p.login)} · ${p.year} · ${fmt(p.total)} contributions">${avatar(p.avatar)}@${esc(p.login)} <small>${p.year}</small></a><span class="v">${fmt(p.commits)}</span></li>`).join('')}</ol>
+    <p class="fine">BEST YEAR'S COMMITS PER BUILDER. BUILD YOURS TO GET ON THE BOARD.</p>` : '<p class="fine">NO CITIES YET. BE THE FIRST ON THE BOARD.</p>'}`;
+}
+
 async function fetchCity(turnstileToken) {
   const res = await fetch(`/api/rewind/${encodeURIComponent(login)}/${year}`, { headers: turnstileToken ? { 'x-turnstile-token': turnstileToken } : {} });
   const body = await res.json().catch(() => ({}));
@@ -875,13 +893,14 @@ function buildChapters() {
         ? `<div class="panel-tag">// DEMO CITY · @${esc(u.login)}</div>
         <h1>Build <span class="hl">your</span> Commit City</h1>
         <p class="lead intro-lead">Every day you contribute becomes a skyscraper. Raise your own city, or tour the demo first.</p>
+        ${STATS ? `<p class="fine city-count"><strong class="hl">${fmt(STATS.cities)}</strong> ${STATS.cities === 1 ? 'CITY' : 'CITIES'} BUILT SO FAR</p>` : ''}
         <div data-form-slot></div>
         <div class="cta-row"><button class="cp-btn ghost" data-action="start">▶ Tour demo</button><button class="cp-btn ghost" data-action="explore">Free roam</button></div>`
         : `<div class="panel-tag">// ${D.claimed ? 'VERIFIED · ' : ''}${esc(period)}</div>
         <h1>Welcome to <span class="hl">Commit City</span>, @${esc(u.login)}</h1>
         <p class="lead">Every day you contributed is a skyscraper, every month a district. The busier the day, the higher it climbs. ${D.calendar.length} towers, one city, built by you.</p>
         <div class="cta-row"><button class="cp-btn" data-action="start">▶ Start mission</button><button class="cp-btn ghost" data-action="explore">Free roam</button><button class="cp-btn ghost" data-action="player">Switch player</button></div>`,
-      widget: () => `<div class="panel-tag">// CHARACTER PROFILE</div>
+      widget: () => demo && STATS ? scoreboardWidget() : `<div class="panel-tag">// CHARACTER PROFILE</div>
         <div class="profile"><img src="${esc(u.avatar_url)}&s=168" alt="" crossorigin="anonymous"><div><h3>${esc(u.name || u.login)}</h3><p>@${esc(u.login)} · since ${new Date(u.created_at).getFullYear()}</p></div></div>
         ${u.bio ? `<p class="bio">${esc(u.bio)}</p>` : ''}
         <div class="kv"><div><b>${fmt(u.public_repos)}</b><span>Repos</span></div><div><b>${fmt(u.followers)}</b><span>Followers</span></div><div><b>${fmt(D.oss.starsOwned)}</b><span>Stars</span></div></div>
@@ -2049,6 +2068,7 @@ async function main() {
   $('#player-close').addEventListener('click', () => $('#player').close());
   setLoader('Jacking in…', 6, demo ? 'DEMO UPLINK' : `TARGET @${login.toUpperCase()} · ${year}`);
   const configLoaded = loadConfig();
+  const statsLoaded = demo ? loadStats() : null;
   if (!demo) $('#loader-cancel').hidden = false;
   try {
     D = await acquireData(configLoaded);
@@ -2078,6 +2098,7 @@ async function main() {
     document.body.classList.add('no-webgl');
   }
 
+  await statsLoaded;
   CHAPTERS = buildChapters();
   CHAPTERS.forEach((ch, i) => {
     const b = document.createElement('button');

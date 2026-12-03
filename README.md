@@ -13,6 +13,7 @@ Browser (app/)  ──►  Azure App Service (Linux, Node)   https://github-rewi
                          ├─ GET /api/rewind/{login}/{year}   cached snapshot, or build one
                          ├─ GET /api/auth/login | callback   "Sign in with GitHub" (GitHub App)
                          ├─ GET /api/config                  feature flags for the frontend
+                         ├─ GET /api/stats                   cities built + top-committer scoreboard (cached 60 s)
                          ├─ PUT /api/card/{login}/{year}     owner uploads the city's link-preview image
                          └─ GET /og/{login}/{year}.jpg       link-preview image (falls back to assets/og.jpg)
                                │

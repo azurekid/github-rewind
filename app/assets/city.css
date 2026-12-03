@@ -172,6 +172,10 @@ body.no-webgl #scene { display: none; }
 .rank .n { font: .8125rem var(--mono); color: var(--muted); }
 .rank .name { font: .8125rem var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rank .v { font: 1.375rem var(--title); color: var(--y); }
+.scoreboard .name { display: flex; align-items: center; gap: .5rem; color: inherit; text-decoration: none; }
+.scoreboard .name:hover { color: var(--y); }
+.scoreboard .name img { width: 1.5rem; height: 1.5rem; flex: none; }
+.scoreboard .name small { color: var(--muted); }
 .clock { display: block; width: 100%; max-width: 15.625rem; margin: 0 auto; }
 .weekdays { display: grid; grid-template-columns: repeat(7, 1fr); gap: .3125rem; margin-top: .75rem; text-align: center; font: .6875rem var(--mono); color: var(--muted); }
 .weekdays i { display: block; height: 2.125rem; margin-bottom: .25rem; background: rgba(2, 215, 242, var(--a)); clip-path: polygon(0 0, 100% 0, 100% 70%, 70% 100%, 0 100%); }

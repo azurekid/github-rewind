@@ -7,6 +7,7 @@ import { getRewind } from './src/handlers/rewind.js';
 import { authLogin, authCallback } from './src/handlers/auth.js';
 import { getClientConfig } from './src/handlers/config.js';
 import { putCard, getCardImage, MAX_CARD_BYTES } from './src/handlers/card.js';
+import { getStats } from './src/handlers/stats.js';
 import { renderShell } from './src/handlers/page.js';
 import { securityHeaders } from './src/lib/security-headers.js';
 import { createStaticHandler } from './src/lib/static.js';
@@ -23,6 +24,7 @@ const routes = [
   [/^\/api\/auth\/login$/, 'GET', authLogin, []],
   [/^\/api\/auth\/callback$/, 'GET', authCallback, []],
   [/^\/api\/config$/, 'GET', getClientConfig, []],
+  [/^\/api\/stats$/, 'GET', getStats, []],
   [/^\/api\/card\/([^/]+)\/([^/]+)$/, 'PUT', putCard, ['login', 'year'], MAX_CARD_BYTES],
   [/^\/og\/([^/]+)\/(\d{4})\.jpg$/, 'GET', getCardImage, ['login', 'year']]
 ];
