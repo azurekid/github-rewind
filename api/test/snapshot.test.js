@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSnapshot, yearRange, fetchRaw } from '../src/lib/snapshot.js';
+import { graphql } from '../src/lib/github.js';
 
 export function sampleQ1() {
   const repo = (nameWithOwner, count, { lang = null, isPrivate = false } = {}) => ({
@@ -130,39 +131,85 @@ test('buildSnapshot adds founded repos, landmark, popular PR, community and comm
   assert.equal(withoutStats.commitSample.lines, null);
 });
 
-test('fetchRaw retries the commit sample without diff stats when GitHub fails on them', async () => {
-  const queries = [];
+// A fake GitHub that answers each query by its operation name. A handler returns a GraphQL body ({ data, errors }) or
+// throws; `calls` records each operation in order, with the time it started.
+function fakeGitHub(handlers) {
+  const calls = [];
   const fetchImpl = async (url, { body }) => {
     const { query } = JSON.parse(body);
-    queries.push(query);
-    if (queries.length === 1) return { ok: true, status: 200, json: async () => ({ data: sampleQ1() }) };
-    if (query.includes('additions')) return { ok: false, status: 502, json: async () => ({}) };
-    const history = { nodes: [{ message: 'fix', authoredDate: '2026-01-05T09:00:00Z' }] };
-    return { ok: true, status: 200, json: async () => ({ data: { r0: { defaultBranchRef: { target: { history } } }, r1: null } }) };
-  };
-  const raw = await fetchRaw('token', 'OctoCat', 2026, { now: new Date('2026-06-01T12:00:00Z'), fetchImpl });
-  assert.equal(queries.length, 3);
-  assert.equal(raw.commits.length, 1);
-});
-
-// Replays canned GraphQL responses: one per request, in order.
-function githubReplay(...responses) {
-  const queries = [];
-  const fetchImpl = async (url, { body }) => {
-    queries.push(JSON.parse(body).query);
-    const json = responses[Math.min(queries.length, responses.length) - 1];
+    const op = query.match(/^query (\w+)/)[1];
+    calls.push({ op, query, at: Date.now() });
+    const json = await handlers[op](query);
     return { ok: true, status: 200, json: async () => json };
   };
-  return { fetchImpl, queries };
+  return { fetchImpl, calls };
 }
+const split = q1 => {
+  const core = { rateLimit: q1.rateLimit, owner: q1.owner, user: q1.user };
+  const search = Object.fromEntries(['merged', 'agent', 'agentMerged', 'ext', 'extMerged'].map(k => [k, q1[k]]));
+  const extras = Object.fromEntries(Object.keys(q1).filter(k => k.startsWith('x')).map(k => [k, q1[k]]));
+  return { core, search, extras };
+};
+const history = (...nodes) => ({ data: { r0: { defaultBranchRef: { target: { history: { nodes } } } } } });
 const denied = path => ({ type: 'FORBIDDEN', path, message: 'Resource not accessible by integration' });
 const NOW = new Date('2026-06-01T12:00:00Z');
-const emptyHistory = { data: {} };
+const github = (q1 = sampleQ1(), overrides = {}) => {
+  const parts = split(q1);
+  return fakeGitHub({
+    RewindCore: () => ({ data: parts.core }),
+    RewindSearch: () => ({ data: parts.search }),
+    RewindExtras: () => ({ data: parts.extras }),
+    Commits: () => ({ data: { r0: null, r1: null } }),
+    CommitStats: () => ({ data: { r0: null } }),
+    ...overrides
+  });
+};
+
+test('fetchRaw asks for the details, searches and core profile at the same time', async () => {
+  const slow = data => new Promise(resolve => setTimeout(() => resolve({ data }), 30));
+  const parts = split(sampleQ1());
+  const { fetchImpl, calls } = github(sampleQ1(), { RewindCore: () => slow(parts.core), RewindExtras: () => slow(parts.extras), RewindSearch: () => slow(parts.search) });
+  const started = Date.now();
+  const raw = await fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl });
+  assert.deepEqual(calls.slice(0, 3).map(c => c.op).sort(), ['RewindCore', 'RewindExtras', 'RewindSearch']);
+  assert.ok(Date.now() - started < 85, 'the three 30 ms queries overlap');
+  assert.equal(raw.q1.merged.issueCount, 8);
+  assert.equal(raw.q1.xGists.gists.totalCount, 5);
+  assert.ok(raw.timings.total >= 0);
+});
+
+test('diff stats are per repository and optional: a slow or failed one falls back to the plain messages', async () => {
+  const { fetchImpl, calls } = github(sampleQ1(), {
+    Commits: () => ({ data: { r0: history({ message: 'a', authoredDate: '2026-01-05T09:00:00Z' }).data.r0, r1: history({ message: 'b', authoredDate: '2026-01-06T09:00:00Z' }).data.r0 } }),
+    CommitStats: query => {
+      if (query.includes('"engine"')) throw new Error('GitHub timed out computing diffs');
+      return history({ message: 'a', authoredDate: '2026-01-05T09:00:00Z', additions: 12, deletions: 3 });
+    }
+  });
+  const raw = await fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl });
+  assert.equal(calls.filter(c => c.op === 'CommitStats').length, 2, 'one stats query per public repository');
+  assert.deepEqual(raw.commits.map(c => [c.repo, c.additions ?? null]), [['OctoCat/city', 12], ['acme/engine', null]]);
+});
+
+test('a slow optional query does not fail the build', async () => {
+  const { fetchImpl } = github(sampleQ1(), { RewindExtras: () => { throw new Error('socket hang up'); } });
+  const s = buildSnapshot(await fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl }), { year: 2026, now: NOW });
+  assert.equal(s.total, 49);
+  assert.equal(s.user.gists, null);
+  assert.equal(s.counts.prsMerged, 8);
+});
+
+test('a stalled GitHub request times out instead of hanging', async () => {
+  const fetchImpl = (url, { signal }) => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  const keepAlive = setTimeout(() => {}, 1000); // AbortSignal.timeout doesn't keep the test process alive on its own
+  await assert.rejects(graphql('token', 'query { viewer { login } }', {}, { fetchImpl, timeoutMs: 20 }), { code: 'timeout', status: 504 });
+  clearTimeout(keepAlive);
+});
 
 test('details GitHub refuses are dropped, and the city is still built', async () => {
   const q1 = sampleQ1();
   for (const alias of ['xOrgs', 'xGists', 'xStarred', 'xAnswers', 'xFounded', 'xPopular']) q1[alias] = null;
-  const { fetchImpl } = githubReplay({ data: q1, errors: [denied(['xGists', 'gists']), denied(['xOrgs', 'organizations'])] }, emptyHistory);
+  const { fetchImpl } = github(q1, { RewindExtras: () => ({ data: split(q1).extras, errors: [denied(['xGists', 'gists']), denied(['xOrgs', 'organizations'])] }) });
   const s = buildSnapshot(await fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl }), { year: 2026, now: NOW });
   assert.equal(s.user.login, 'OctoCat');
   assert.equal(s.total, 49);
@@ -172,17 +219,9 @@ test('details GitHub refuses are dropped, and the city is still built', async ()
   assert.deepEqual(s.user.organizations, []);
 });
 
-test('falls back to the core query when GitHub nulls an existing user', async () => {
-  const blanked = { ...sampleQ1(), user: null };
-  const { fetchImpl, queries } = githubReplay({ data: blanked, errors: [denied(['user', 'sponsors'])] }, { data: sampleQ1() }, emptyHistory);
-  const raw = await fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl });
-  assert.equal(raw.q1.user.login, 'OctoCat');
-  assert.match(queries[1], /query RewindCore/);
-});
-
 test('only a missing account is reported as "not found"', async () => {
-  const missing = githubReplay({ data: { ...sampleQ1(), owner: null, user: null }, errors: [{ type: 'NOT_FOUND', path: ['user'], message: 'Could not resolve to a User' }] });
+  const missing = github(sampleQ1(), { RewindCore: () => ({ data: { owner: null, user: null }, errors: [{ type: 'NOT_FOUND', path: ['user'], message: 'Could not resolve to a User' }] }) });
   await assert.rejects(fetchRaw('token', 'nobody', 2026, { now: NOW, fetchImpl: missing.fetchImpl }), { code: 'not-found' });
-  const refused = githubReplay({ data: { ...sampleQ1(), user: null }, errors: [denied(['user'])] });
+  const refused = github(sampleQ1(), { RewindCore: () => ({ data: { owner: { __typename: 'User' }, user: null }, errors: [denied(['user'])] }) });
   await assert.rejects(fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl: refused.fetchImpl }), { code: 'upstream', message: /Resource not accessible by integration/ });
 });

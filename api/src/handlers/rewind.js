@@ -1,5 +1,5 @@
 import { serverTokenConfigured } from '../lib/config.js';
-import { GitHubError } from '../lib/github.js';
+import { GitHubError, formatTimings } from '../lib/github.js';
 import { SCHEMA_VERSION } from '../lib/snapshot.js';
 import { LOGIN_RE, parseYear, json, clientIp, hashIp } from '../lib/http.js';
 import { defaultDeps } from './deps.js';
@@ -78,7 +78,8 @@ export async function getRewind(req, ctx, deps = defaultDeps()) {
   // Tracked, so "Remove my city" waits for this build; it re-checks the opt-out before storing anything.
   const build = async () => {
     const token = await deps.getServerToken();
-    const { data, rateLimit } = await deps.build(token, login, year, { now, source: 'public', claimed: existing?.claimed ?? null });
+    const { data, rateLimit, timings } = await deps.build(token, login, year, { now, source: 'public', claimed: existing?.claimed ?? null });
+    if (timings) ctx.log?.(`built ${login}/${year}: ${formatTimings(timings)}`);
     if (rateLimit) deps.budget = { remaining: rateLimit.remaining, resetAt: Date.parse(rateLimit.resetAt) };
     if (await store.getSnapshot(login, OPT_OUT_KEY)) throw new GitHubError(`@${login} has removed their Commit City.`, 410, 'opted-out');
     await store.putSnapshot(login, year, data);

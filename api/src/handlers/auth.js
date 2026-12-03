@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { loginEnabled } from '../lib/config.js';
-import { GitHubError } from '../lib/github.js';
+import { GitHubError, formatTimings } from '../lib/github.js';
 import { parseYear, redirect, parseCookies, publicBaseUrl } from '../lib/http.js';
 import { newNonce, signState, verifyState, stateCookie, STATE_COOKIE, ownerToken, ownerCookie } from '../lib/oauth.js';
 import { defaultDeps } from './deps.js';
@@ -50,7 +50,7 @@ export async function authCallback(req, ctx, deps = defaultDeps()) {
       return done('/?deleted=1');
     }
     const year = parseYear(payload.y, now) ?? now.getUTCFullYear();
-    deps.builds.start(login, year, claimedBuild(deps, token, login, year, now)).catch(error => ctx.error?.(error));
+    deps.builds.start(login, year, claimedBuild(deps, ctx, token, login, year, now)).catch(error => ctx.error?.(error));
     token = null; // the background build owns the token now and revokes it
     return redirect(`/u/${encodeURIComponent(login)}/${year}?claimed=1`, {
       'Set-Cookie': [stateCookie('', { clear: true }), ownerCookie(ownerToken(login, cfg.sessionSecret, now.getTime()))]
@@ -65,12 +65,14 @@ export async function authCallback(req, ctx, deps = defaultDeps()) {
 
 // Builds and stores the signed-in user's snapshot. The token is revoked as soon as the GitHub queries finish.
 // Signing in clears an earlier opt-out, but not one recorded while this build was running ("Remove my city").
-function claimedBuild(deps, token, login, year, now) {
+function claimedBuild(deps, ctx, token, login, year, now) {
   return async () => {
     const before = (await deps.store.getSnapshot(login, OPT_OUT_KEY))?.id ?? null;
     let data;
     try {
-      ({ data } = await deps.build(token, login, year, { now, source: 'github-login', claimed: now.toISOString() }));
+      let timings;
+      ({ data, timings } = await deps.build(token, login, year, { now, source: 'github-login', claimed: now.toISOString() }));
+      if (timings) ctx.log?.(`built ${login}/${year} (sign-in): ${formatTimings(timings)}`);
     } finally {
       deps.revokeToken(token); // best effort and never rejects, so storing doesn't wait for it
     }

@@ -3,6 +3,8 @@ import { createSign } from 'node:crypto';
 const API = 'https://api.github.com';
 const UA = 'github-rewind';
 
+export const formatTimings = t => Object.entries(t || {}).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)}s`).join(', ');
+
 export class GitHubError extends Error {
   constructor(message, status = 502, code = 'upstream') {
     super(message);
@@ -15,16 +17,25 @@ const b64url = input => Buffer.from(input).toString('base64url');
 
 // With `withErrors`, partial results are returned as { data, errors } so callers can tell a denied field from a
 // missing user (GitHub nulls the nearest nullable parent of a field it refuses).
-export async function graphql(token, query, variables = {}, { fetchImpl = fetch, withErrors = false } = {}) {
-  const res = await fetchImpl(`${API}/graphql`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'User-Agent': UA },
-    body: JSON.stringify({ query, variables })
-  });
-  if (res.status === 401) throw new GitHubError('GitHub rejected the credentials.', 401, 'auth');
-  if (res.status === 403 || res.status === 429) throw new GitHubError('GitHub rate limit reached. Try again shortly.', 429, 'rate');
-  if (!res.ok) throw new GitHubError(`GitHub API error ${res.status}.`, 502, 'upstream');
-  const json = await res.json();
+// Every request has a deadline: Node's fetch would otherwise wait up to 5 minutes on a stalled connection.
+export async function graphql(token, query, variables = {}, { fetchImpl = fetch, withErrors = false, timeoutMs = 20_000 } = {}) {
+  let res, json;
+  try {
+    res = await fetchImpl(`${API}/graphql`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'User-Agent': UA },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (res.status === 401) throw new GitHubError('GitHub rejected the credentials.', 401, 'auth');
+    if (res.status === 403 || res.status === 429) throw new GitHubError('GitHub rate limit reached. Try again shortly.', 429, 'rate');
+    if (!res.ok) throw new GitHubError(`GitHub API error ${res.status}.`, 502, 'upstream');
+    json = await res.json();
+  } catch (error) {
+    if (error instanceof GitHubError) throw error;
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') throw new GitHubError('GitHub took too long to answer. Try again in a minute.', 504, 'timeout');
+    throw new GitHubError(`Could not reach GitHub: ${error.message}`, 502, 'upstream');
+  }
   if (json.errors?.length) {
     if (json.errors.some(e => e.type === 'RATE_LIMITED')) throw new GitHubError('GitHub rate limit reached. Try again shortly.', 429, 'rate');
     if (!json.data) throw new GitHubError(json.errors[0]?.message || 'GitHub GraphQL error.', 502, 'upstream');

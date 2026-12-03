@@ -35,7 +35,10 @@ const CORE_FIELDS = `
         repository { nameWithOwner isPrivate owner { login } }
       }
     }
-  }
+  }`;
+
+// Pull-request counts from GitHub search.
+const SEARCH_FIELDS = `
   merged: search(query: $qMerged, type: ISSUE, first: 1) { issueCount }
   agent: search(query: $qAgent, type: ISSUE, first: 1) { issueCount }
   agentMerged: search(query: $qAgentMerged, type: ISSUE, first: 1) { issueCount }
@@ -43,7 +46,7 @@ const CORE_FIELDS = `
   extMerged: search(query: $qExtMerged, type: ISSUE, first: 1) { issueCount }`;
 
 // Optional details, each under its own alias. GitHub may refuse some of them for a GitHub App without permissions; a
-// refused field nulls only its own alias, never the core user, so the city is still built.
+// refused field nulls only its own alias, so the city is still built.
 const EXTRA_FIELDS = `
   xOrgs: user(login: $login) { organizations(first: 8) { totalCount nodes { login avatarUrl } } }
   xFollowing: user(login: $login) { following { totalCount } }
@@ -68,10 +71,13 @@ const EXTRA_FIELDS = `
     }
   }`;
 
-const VARIABLES = '$login: String!, $from: DateTime!, $to: DateTime!, $qMerged: String!, $qAgent: String!, $qAgentMerged: String!, $qExt: String!, $qExtMerged: String!';
-export const PROFILE_QUERY = `query Rewind(${VARIABLES}) {${CORE_FIELDS}${EXTRA_FIELDS}\n}`;
-export const CORE_QUERY = `query RewindCore(${VARIABLES}) {${CORE_FIELDS}\n}`;
+// Separate queries, so they run in parallel and a slow or refused part can't hold up or null the core profile.
+export const CORE_QUERY = `query RewindCore($login: String!, $from: DateTime!, $to: DateTime!) {${CORE_FIELDS}\n}`;
+export const EXTRAS_QUERY = `query RewindExtras($login: String!, $from: DateTime!, $to: DateTime!) {${EXTRA_FIELDS}\n}`;
+export const SEARCH_QUERY = `query RewindSearch($qMerged: String!, $qAgent: String!, $qAgentMerged: String!, $qExt: String!, $qExtMerged: String!) {${SEARCH_FIELDS}\n}`;
 
+// Commit messages for the sample, or (`stats`) messages with lines added/removed. GitHub computes diff stats per commit,
+// which is slow on big histories, so those are fetched one repository at a time and are optional.
 export function commitHistoryQuery(repos, { stats = false } = {}) {
   const fields = stats ? 'message authoredDate additions deletions' : 'message authoredDate';
   const parts = repos.map((r, i) => {
@@ -82,7 +88,7 @@ export function commitHistoryQuery(repos, { stats = false } = {}) {
       } } }
     }`;
   });
-  return `query Commits($userId: ID!, $since: GitTimestamp!, $until: GitTimestamp!) {\n${parts.join('\n')}\n}`;
+  return `query ${stats ? 'CommitStats' : 'Commits'}($userId: ID!, $since: GitTimestamp!, $until: GitTimestamp!) {\n${parts.join('\n')}\n}`;
 }
 
 export function yearRange(year, now = new Date()) {
@@ -92,22 +98,30 @@ export function yearRange(year, now = new Date()) {
   return { from: from.toISOString(), to: to.toISOString() };
 }
 
+// Deadlines per request (ms). GitHub itself gives up on a query after about 10 s.
+const TIMEOUT = { core: 20_000, details: 12_000, commits: 15_000, stats: 9_000 };
+const nodesOf = (data, i) => data?.[`r${i}`]?.defaultBranchRef?.target?.history?.nodes ?? null;
+
 export async function fetchRaw(token, login, year, { now = new Date(), fetchImpl } = {}) {
+  const started = Date.now();
+  const timings = {};
+  const timed = (name, promise) => promise.finally(() => { timings[name] = Date.now() - started; });
   const { from, to } = yearRange(year, now);
   const span = `${year}-01-01..${year}-12-31`;
-  const vars = {
-    login, from, to,
+  const ask = (query, vars, timeoutMs) => graphql(token, query, vars, { fetchImpl, withErrors: true, timeoutMs });
+  // Optional parts: a failure just leaves them out (rate limits are reported after the core query succeeded).
+  const optional = promise => promise.catch(error => ({ failed: error }));
+
+  const extras = timed('extras', optional(ask(EXTRAS_QUERY, { login, from, to }, TIMEOUT.details)));
+  const searches = timed('search', optional(ask(SEARCH_QUERY, {
     qMerged: `author:${login} is:pr is:merged created:${span}`,
     qAgent: `is:pr author:app/copilot-swe-agent involves:${login} created:${span}`,
     qAgentMerged: `is:pr author:app/copilot-swe-agent involves:${login} is:merged created:${span}`,
     qExt: `author:${login} is:pr -user:${login} created:${span}`,
     qExtMerged: `author:${login} is:pr is:merged -user:${login} created:${span}`
-  };
-  let { data: q1, errors } = await graphql(token, PROFILE_QUERY, vars, { fetchImpl, withErrors: true });
-  // If GitHub still nulled the user although the account exists, fall back to the core query.
-  if (!q1?.user && errors.length && q1?.owner?.__typename === 'User') {
-    ({ data: q1, errors } = await graphql(token, CORE_QUERY, vars, { fetchImpl, withErrors: true }));
-  }
+  }, TIMEOUT.details)));
+
+  const { data: q1, errors } = await timed('core', ask(CORE_QUERY, { login, from, to }, TIMEOUT.core));
   if (!q1?.user) {
     if (q1?.owner?.__typename === 'Organization') throw new GitHubError(`@${login} is an organization. Enter a personal GitHub handle.`, 404, 'org');
     // Only a missing account is "not found"; anything else (a refused field, a timeout) is reported as GitHub's error.
@@ -121,21 +135,22 @@ export async function fetchRaw(token, login, year, { now = new Date(), fetchImpl
     .map(c => ({ nameWithOwner: c.repository.nameWithOwner, take: Math.max(1, Math.min(100, c.contributions.totalCount)) }));
   let commits = [];
   if (repos.length) {
-    try {
-      const history = { userId: q1.user.id, since: from, until: to };
-      // Diff stats can time out on large histories, which GitHub reports as errors next to partial data.
-      const withStats = await graphql(token, commitHistoryQuery(repos, { stats: true }), history, { fetchImpl, withErrors: true }).catch(error => {
-        if (error.code === 'rate') throw error;
-        return null;
-      });
-      const q2 = withStats && !withStats.errors.length ? withStats.data : await graphql(token, commitHistoryQuery(repos), history, { fetchImpl });
-      commits = repos.flatMap((r, i) => (q2?.[`r${i}`]?.defaultBranchRef?.target?.history?.nodes || []).map(n => ({ ...n, repo: r.nameWithOwner })));
-    } catch (error) {
-      if (error.code === 'rate') throw error;
-      // The commit sample only powers rhythm/AI insights; the city still works without it.
-    }
+    const history = { userId: q1.user.id, since: from, until: to };
+    // The commit sample only powers rhythm/AI insights; the city still works without it.
+    const [messages, ...stats] = await timed('commits', Promise.all([
+      optional(ask(commitHistoryQuery(repos), history, TIMEOUT.commits)),
+      ...repos.map(r => optional(ask(commitHistoryQuery([r], { stats: true }), history, TIMEOUT.stats)))
+    ]));
+    commits = repos.flatMap((r, i) => {
+      // Diff stats only count when GitHub answered completely; otherwise use the plain messages.
+      const withStats = stats[i].failed || stats[i].errors.length ? null : nodesOf(stats[i].data, 0);
+      return (withStats ?? (messages.failed ? null : nodesOf(messages.data, i)) ?? []).map(n => ({ ...n, repo: r.nameWithOwner }));
+    });
   }
-  return { q1, commits, rateLimit: q1.rateLimit };
+
+  const [x, found] = await Promise.all([extras, searches]);
+  timings.total = Date.now() - started;
+  return { q1: { ...(x.failed ? {} : x.data), ...(found.failed ? {} : found.data), ...q1 }, commits, rateLimit: q1.rateLimit, timings };
 }
 
 function calendarStats(calendar, today) {
@@ -298,5 +313,5 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
 
 export async function buildRewind(token, login, year, opts = {}) {
   const raw = await fetchRaw(token, login, year, opts);
-  return { data: buildSnapshot(raw, { year, ...opts }), rateLimit: raw.rateLimit };
+  return { data: buildSnapshot(raw, { year, ...opts }), rateLimit: raw.rateLimit, timings: raw.timings };
 }

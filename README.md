@@ -16,10 +16,12 @@ Browser (app/)  ──►  Azure App Service (Linux, Node)   https://github-rewi
                          ├─ PUT /api/card/{login}/{year}     owner uploads the city's link-preview image
                          └─ GET /og/{login}/{year}.jpg       link-preview image (falls back to assets/og.jpg)
                                │
-                               ├─► GitHub GraphQL API   (2 queries per city)
+                               ├─► GitHub GraphQL API   (parallel queries, see below)
                                └─► Azure Storage        blobs: snapshots/<login>/<year>.json, <login>/<year>.jpg
                                                         table: ratelimits
 ```
+
+A build runs its GitHub queries in parallel: the core profile, the optional details and the pull-request searches start together; once the profile names your top repositories, the commit messages (one query) and their diff stats (one small query per repository) follow, also in parallel. Every request has a deadline, and the optional parts (details, searches, diff stats) are left out rather than holding up the city when GitHub is slow. Each build logs its timings (`built <login>/<year>: core 1.2s, …`) to the App Service log stream.
 
 After "Sign in with GitHub", the callback only exchanges the code and redirects to the city page straight away. The snapshot is built in the background, and the city page's `/api/rewind` request waits for it while the loader shows progress.
 
@@ -160,7 +162,7 @@ npm test
 - **AI share** is a lower bound: Git only shows AI when it leaves a trace (`Co-authored-by` trailers or Copilot coding-agent pull requests). Inline completions are invisible.
 - **Open source** counts public repositories not owned by your personal account, which includes organization repositories.
 - **Stars and forks** are summed over your 100 most-starred public repositories. Your **landmark** is the most-starred of them.
-- **Repos founded** counts repositories you created during the year; only public ones are named. **Lines added and removed** are summed over the sampled commits.
+- **Repos founded** counts repositories you created during the year; only public ones are named. **Lines added and removed** are summed over the sampled commits whose diff stats GitHub returned in time.
 - **Most talked-about PR** is GitHub's `popularPullRequestContribution` for the year (public repositories only). **Crews** are your public organization memberships; **answers accepted** counts discussion comments marked as the answer.
 - **Last call** is your latest commit between midnight and 05:00 local time in the sample.
 
