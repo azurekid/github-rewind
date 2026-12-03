@@ -1783,7 +1783,6 @@ const SHARE_FORMATS = {
   landscape: { file: 'landscape.png', button: 'Download PNG', label: 'card' },
   portrait: { file: 'portrait.png', button: 'Download PNG', label: 'card' }
 };
-const ME_KEY = 'rewind:me';
 // Rendered cards per format, kept while the angle stays the same: { blob, angle }.
 const share = { format: 'gif', files: {}, job: null };
 
@@ -1793,30 +1792,11 @@ const SITE_URL = 'https://commit-city.azurewebsites.net';
 const shareFileName = () => `${D.user.login}-commit-city-${D.year}-${SHARE_FORMATS[share.format].file}`;
 const currentCard = () => { const f = share.files[share.format]; return f?.angle === cardAngle.index ? f.blob : null; };
 const cardFile = blob => new File([blob], shareFileName(), { type: blob.type });
-function isMyCity() {
-  try { return !demo && sessionStorage.getItem(ME_KEY) === D.user.login.toLowerCase(); } catch { return false; }
-}
 
 // The post that goes with the card. Not shown: the social buttons fill it in (or copy it) for the user.
-// Kept under X's 280 characters (X counts any link as 23). No @handles: on X they would tag someone else.
-const CTA = `Build your own Commit City 👉 ${SITE_URL}`;
-const TAGS = '#CommitCity #GitHubRewind #azurekid';
-const yearLabel = () => (D.partialYear ? `${D.year} so far` : String(D.year));
-function postTitle() {
-  if (demo) return 'What if your GitHub year was a neon cyberpunk city you could walk through?';
-  return isMyCity() ? `I turned my ${yearLabel()} on GitHub into a neon city` : `${D.user.login}'s ${yearLabel()} on GitHub, rebuilt as a neon city`;
-}
-function postText() {
-  if (demo) {
-    return `🌆 What if your GitHub year was a cyberpunk city?\n\nEvery day you commit raises a neon tower. Every month becomes a district. The rain mirrors it all.\n\n${CTA}\n\n${TAGS}`;
-  }
-  const towers = `${fmt(D.activeDays)} neon ${D.activeDays === 1 ? 'tower' : 'towers'}`;
-  const stats = `${fmt(D.total)} contributions, ${towers} and a ${D.streak.longest}-day streak`;
-  if (isMyCity()) {
-    return `🌆 I turned my ${yearLabel()} on GitHub into a city.\n\n${stats}. Class: ${S.persona.cls} ⚡\n\nHow tall is your skyline? ${CTA}\n\n${TAGS}`;
-  }
-  return `🌆 Just walked through ${D.user.login}'s ${yearLabel()} on GitHub as a neon city.\n\n${stats}.\n\nYour turn 👀 ${CTA}\n\n${TAGS}`;
-}
+// The numbers are already in the card, so the text only invites people to build their own city.
+const postTitle = () => 'Commit City: your GitHub year, rebuilt as a neon cyberpunk skyline';
+const postText = () => `🌆 Your GitHub year, rebuilt as a neon cyberpunk skyline.\n\nEvery day you code raises a tower in Commit City. Build yours, walk its rain-soaked streets and show it off with #CommitCity 👉 ${SITE_URL}\n\n#GitHubRewind #azurekid`;
 
 // Sites that take a prefilled post. Facebook only takes the link; Reddit a link and a title.
 const SOCIAL = {
@@ -2159,7 +2139,6 @@ async function main() {
   const notice = params.get('deleted') ? 'deleted' : params.get('error');
   if (params.get('claimed')) {
     toast('Your city is live and verified. Share the link or save your card.', 'ok');
-    try { sessionStorage.setItem(ME_KEY, D.user.login.toLowerCase()); } catch { /* storage unavailable */ }
     if (webgl && !demo) setTimeout(() => uploadPreview().catch(() => {}), 2500);
   }
   else if (NOTICES[notice]) toast(NOTICES[notice], notice === 'deleted' ? 'ok' : 'warn');
