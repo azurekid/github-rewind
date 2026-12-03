@@ -4,6 +4,8 @@ import path from 'node:path';
 const CONTAINER = 'snapshots';
 const TABLE = 'ratelimits';
 const blobName = (login, year) => `${login.toLowerCase()}/${year}.json`;
+// Link-preview images sit next to the snapshots, so removing a city removes them too.
+const imageName = (login, year) => `${login.toLowerCase()}/${year}.jpg`;
 
 // Azure Storage: snapshots as blobs, rate-limit counters as table entities.
 class AzureStore {
@@ -47,10 +49,34 @@ class AzureStore {
     await this.container.deleteBlob(blobName(login, year)).catch(e => { if (e.statusCode !== 404) throw e; });
   }
 
-  async deleteSnapshots(login) {
+  async putImage(login, year, buffer) {
     await this.init();
+    await this.container.getBlockBlobClient(imageName(login, year)).upload(buffer, buffer.length, {
+      blobHTTPHeaders: { blobContentType: 'image/jpeg' }
+    });
+  }
+
+  async getImage(login, year) {
+    await this.init();
+    try {
+      return await this.container.getBlockBlobClient(imageName(login, year)).downloadToBuffer();
+    } catch (e) {
+      if (e.statusCode === 404) return null;
+      throw e;
+    }
+  }
+
+  async hasImage(login, year) {
+    await this.init();
+    return this.container.getBlockBlobClient(imageName(login, year)).exists();
+  }
+
+  async deleteSnapshots(login, { keep = [] } = {}) {
+    await this.init();
+    const kept = new Set(keep.map(key => blobName(login, key)));
     let n = 0;
     for await (const blob of this.container.listBlobsFlat({ prefix: `${login.toLowerCase()}/` })) {
+      if (kept.has(blob.name)) continue;
       await this.container.deleteBlob(blob.name);
       n++;
     }
@@ -100,10 +126,25 @@ class LocalStore {
     await rm(this.file(login, year), { force: true });
   }
 
-  async deleteSnapshots(login) {
+  async putImage(login, year, buffer) {
+    const f = path.join(this.dir, imageName(login, year));
+    await mkdir(path.dirname(f), { recursive: true });
+    await writeFile(f, buffer);
+  }
+
+  async getImage(login, year) {
+    try { return await readFile(path.join(this.dir, imageName(login, year))); } catch { return null; }
+  }
+
+  async hasImage(login, year) {
+    return (await this.getImage(login, year)) !== null;
+  }
+
+  async deleteSnapshots(login, { keep = [] } = {}) {
     const dir = path.join(this.dir, login.toLowerCase());
-    const files = await readdir(dir).catch(() => []);
-    await rm(dir, { recursive: true, force: true });
+    const kept = new Set(keep.map(key => `${key}.json`));
+    const files = (await readdir(dir).catch(() => [])).filter(file => !kept.has(file));
+    await Promise.all(files.map(file => rm(path.join(dir, file), { recursive: true, force: true })));
     return files.length;
   }
 
@@ -120,9 +161,13 @@ export class MemoryStore extends LocalStore {
   async getSnapshot(login, year) { return structuredClone(this.snapshots.get(blobName(login, year)) ?? null); }
   async putSnapshot(login, year, data) { this.snapshots.set(blobName(login, year), structuredClone(data)); }
   async deleteSnapshot(login, year) { this.snapshots.delete(blobName(login, year)); }
-  async deleteSnapshots(login) {
+  async putImage(login, year, buffer) { this.snapshots.set(imageName(login, year), Buffer.from(buffer)); }
+  async getImage(login, year) { return this.snapshots.get(imageName(login, year)) ?? null; }
+  async hasImage(login, year) { return this.snapshots.has(imageName(login, year)); }
+  async deleteSnapshots(login, { keep = [] } = {}) {
+    const kept = new Set(keep.map(key => blobName(login, key)));
     let n = 0;
-    for (const k of [...this.snapshots.keys()]) if (k.startsWith(`${login.toLowerCase()}/`)) { this.snapshots.delete(k); n++; }
+    for (const k of [...this.snapshots.keys()]) if (k.startsWith(`${login.toLowerCase()}/`) && !kept.has(k)) { this.snapshots.delete(k); n++; }
     return n;
   }
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { getConfig } from '../src/lib/config.js';
 import { MemoryStore } from '../src/lib/store.js';
 import { BuildTracker } from '../src/lib/builds.js';
-import { signState, verifyState, STATE_COOKIE } from '../src/lib/oauth.js';
+import { signState, verifyState, verifyOwner, STATE_COOKIE, OWNER_COOKIE } from '../src/lib/oauth.js';
 import { authLogin, authCallback } from '../src/handlers/auth.js';
 import { getRewind, OPT_OUT_KEY } from '../src/handlers/rewind.js';
 
@@ -64,6 +64,9 @@ test('callback builds a claimed snapshot with the user token and revokes it', as
   const { state, nonce } = await startLogin(deps, 'year=2025');
   const res = await callback(deps, { state, cookie: `${STATE_COOKIE}=${nonce}` });
   assert.equal(res.headers.Location, '/u/OctoCat/2025?claimed=1');
+  const owner = res.headers['Set-Cookie'].find(c => c.startsWith(`${OWNER_COOKIE}=`));
+  assert.match(owner, /; Path=\/api\/card; HttpOnly; Secure; SameSite=Strict;/);
+  assert.equal(verifyOwner(owner.split(';')[0].split('=')[1], SECRET, NOW.getTime()), 'OctoCat');
   await deps.builds.get('octocat', 2025);
   assert.equal(calls.builds[0].token, 'user-token');
   assert.ok(calls.builds[0].opts.claimed);
@@ -81,6 +84,7 @@ test('callback redirects before the build finishes and /api/rewind waits for it'
   assert.deepEqual(calls.revoked, []);
 
   const pending = getRewind({ params: { login: 'octocat', year: '2025' }, headers: new Headers() }, {}, deps);
+  while (!finish) await new Promise(resolve => setTimeout(resolve, 1));
   finish();
   const city = await pending;
   assert.equal(city.status, 200);
@@ -128,6 +132,7 @@ test('removing a city waits for a running sign-in build, so the city stays remov
   const remove = await startLogin(deps, 'action=delete');
   const deleting = callback(deps, { state: remove.state, cookie: `${STATE_COOKIE}=${remove.nonce}` });
   await new Promise(resolve => setTimeout(resolve, 10)); // the delete gets ahead of the still-running build
+  while (!finish) await new Promise(resolve => setTimeout(resolve, 1));
   finish();
   assert.equal((await deleting).headers.Location, '/?deleted=1');
   assert.equal(await deps.store.getSnapshot('octocat', 2025), null);

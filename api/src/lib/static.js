@@ -8,11 +8,14 @@ const TYPES = {
   '.json': 'application/json',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.txt': 'text/plain; charset=utf-8',
   '.ico': 'image/x-icon'
 };
 
 // Missing files with these paths are real 404s; every other unknown route (e.g. /u/<login>/<year>) renders the app shell.
-const ASSET_RE = /^\/assets\/|\.(?:css|js|json|png|svg|ico)$/;
+const ASSET_RE = /^\/assets\/|\.(?:css|js|json|png|jpg|gif|txt|svg|ico)$/;
 
 const text = (status, body, headers = {}) => ({ status, body, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...headers } });
 
@@ -33,6 +36,8 @@ export function createStaticHandler(root) {
       file = path.join(base, 'index.html');
     }
     return {
+      // The app shell (/, /u/<login>/<year>, …), whose metadata the server fills in per page.
+      shell: file === path.join(base, 'index.html'),
       status: 200,
       headers: {
         'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',

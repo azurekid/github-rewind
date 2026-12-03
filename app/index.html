@@ -4,7 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#05060a">
-  <title>COMMIT CITY — Git Rewind</title>
+  <!-- meta:start -->
+  <title>Commit City · Git Rewind: your GitHub year as a neon city</title>
+  <meta name="description" content="Turn a year of GitHub contributions into a 3D commit city you can walk through. Every tower is a day of commits.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Git Rewind · Commit City">
+  <meta property="og:title" content="Commit City · Git Rewind: your GitHub year as a neon city">
+  <meta property="og:description" content="Turn a year of GitHub contributions into a 3D commit city you can walk through. Every tower is a day of commits.">
+  <meta property="og:image" content="/assets/og.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <!-- meta:end -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&display=swap">
@@ -135,13 +144,38 @@
       <div><div class="panel-tag">// EXPORT</div><h2 id="share-title">Your city, frame-ready.</h2></div>
       <button class="icon-btn" id="share-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
-    <div class="share-body">
-      <canvas id="card" width="1080" height="1350" role="img" aria-label="Share card preview"></canvas>
+    <div class="share-body" data-format="landscape">
+      <div class="share-preview">
+        <canvas id="card" width="1600" height="900" role="img" aria-label="Share card preview"></canvas>
+        <img id="card-gif" alt="Animated share card preview" hidden>
+        <div class="card-rec" id="card-rec" hidden><i></i>REC<span> 0%</span></div>
+      </div>
       <div class="share-side">
-        <p>A 1080 × 1350 shot of your actual Commit City with your year's headline stats. Built for LinkedIn, X, and Bluesky.</p>
-        <button class="cp-btn" id="download-card">Download PNG</button>
-        <button class="cp-btn ghost" id="copy-link">Copy share link</button>
-        <button class="cp-btn ghost" id="rerender-card">Re-shoot from current angle</button>
+        <fieldset class="share-formats">
+          <legend class="share-label">Format</legend>
+          <label><input type="radio" name="card-format" value="landscape" checked><span>Landscape<small>16:9 · PNG</small></span></label>
+          <label><input type="radio" name="card-format" value="gif"><span>Animated<small>16:9 · GIF</small></span></label>
+          <label><input type="radio" name="card-format" value="portrait"><span>Portrait<small>4:5 · PNG</small></span></label>
+        </fieldset>
+        <div class="share-actions">
+          <button class="cp-btn" id="download-card">Download PNG</button>
+          <button class="cp-btn ghost" id="native-share" hidden>Share…</button>
+          <button class="cp-btn ghost" id="rerender-card">New angle</button>
+        </div>
+        <label class="share-label" for="share-text">Post text</label>
+        <textarea id="share-text" class="share-text" rows="6" maxlength="1000" spellcheck="true"></textarea>
+        <div class="share-social" aria-label="Post on">
+          <a data-social="x" target="_blank" rel="noopener noreferrer">X</a>
+          <a data-social="linkedin" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+          <a data-social="bluesky" target="_blank" rel="noopener noreferrer">Bluesky</a>
+          <a data-social="threads" target="_blank" rel="noopener noreferrer">Threads</a>
+          <a data-social="facebook" target="_blank" rel="noopener noreferrer">Facebook</a>
+          <a data-social="reddit" target="_blank" rel="noopener noreferrer">Reddit</a>
+          <a data-social="whatsapp" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+          <button type="button" class="share-copy" id="copy-text">Copy text</button>
+          <button type="button" class="share-copy" id="copy-link">Copy link</button>
+        </div>
+        <p class="fine">Social sites can't pick up an image from a share link. Download the card (or use Share… on your phone) and attach it to your post. The link on its own shows a preview image.</p>
         <p class="fine" id="share-status" role="status"></p>
       </div>
     </div>

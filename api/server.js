@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { getRewind } from './src/handlers/rewind.js';
 import { authLogin, authCallback } from './src/handlers/auth.js';
 import { getClientConfig } from './src/handlers/config.js';
+import { putCard, getCardImage, MAX_CARD_BYTES } from './src/handlers/card.js';
+import { renderShell } from './src/handlers/page.js';
 import { securityHeaders } from './src/lib/security-headers.js';
 import { createStaticHandler } from './src/lib/static.js';
 
@@ -15,41 +17,80 @@ const siteDir = existsSync(path.join(here, 'public')) ? path.join(here, 'public'
 const serveStatic = createStaticHandler(siteDir);
 const port = Number(process.env.PORT) || 4280;
 
+// [path, method, handler, param names, max request body bytes]
 const routes = [
-  [/^\/api\/rewind\/([^/]+)\/([^/]+)$/, getRewind, ['login', 'year']],
-  [/^\/api\/auth\/login$/, authLogin, []],
-  [/^\/api\/auth\/callback$/, authCallback, []],
-  [/^\/api\/config$/, getClientConfig, []]
+  [/^\/api\/rewind\/([^/]+)\/([^/]+)$/, 'GET', getRewind, ['login', 'year']],
+  [/^\/api\/auth\/login$/, 'GET', authLogin, []],
+  [/^\/api\/auth\/callback$/, 'GET', authCallback, []],
+  [/^\/api\/config$/, 'GET', getClientConfig, []],
+  [/^\/api\/card\/([^/]+)\/([^/]+)$/, 'PUT', putCard, ['login', 'year'], MAX_CARD_BYTES],
+  [/^\/og\/([^/]+)\/(\d{4})\.jpg$/, 'GET', getCardImage, ['login', 'year']]
 ];
 
 const ctx = { log: console.log, warn: console.warn, error: console.error };
 
-async function handleApi(req, url) {
-  if (req.method !== 'GET') return { status: 405, headers: { Allow: 'GET' }, body: '' };
-  for (const [re, handler, names] of routes) {
+function requestHeaders(req) {
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
+  // Behind App Service the front end already supplies the client address; only fill it in for direct (local) connections.
+  if (!headers.has('x-forwarded-for')) headers.set('x-forwarded-for', req.socket.remoteAddress || '127.0.0.1');
+  return headers;
+}
+
+// Reads at most `limit` bytes; returns null when the body is larger.
+async function readBody(req, limit) {
+  if (Number(req.headers['content-length']) > limit) return null;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+const jsonError = (status, error, extra = {}) => ({ status, headers: { 'Content-Type': 'application/json', ...extra }, body: JSON.stringify({ error }) });
+
+async function handleRoute(req, url) {
+  for (const [re, method, handler, names, maxBody = 0] of routes) {
     const m = url.pathname.match(re);
     if (!m) continue;
-    const params = Object.fromEntries(names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
-    const headers = new Headers();
-    for (const [k, v] of Object.entries(req.headers)) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
-    // Behind App Service the front end already supplies the client address; only fill it in for direct (local) connections.
-    if (!headers.has('x-forwarded-for')) headers.set('x-forwarded-for', req.socket.remoteAddress || '127.0.0.1');
-    const result = await handler({ method: req.method, url: url.href, headers, query: url.searchParams, params }, ctx);
+    const head = req.method === 'HEAD' && method === 'GET' && !url.pathname.startsWith('/api/');
+    if (req.method !== method && !head) return jsonError(405, 'method', { Allow: method });
+    let params;
+    try {
+      params = Object.fromEntries(names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
+    } catch {
+      return jsonError(400, 'bad-request');
+    }
+    const body = maxBody ? await readBody(req, maxBody) : undefined;
+    if (body === null) return jsonError(413, 'size');
+    const result = await handler({ method: req.method, url: url.href, headers: requestHeaders(req), query: url.searchParams, params, body }, ctx);
     const outHeaders = { ...result.headers };
-    let body = result.body ?? '';
+    let out = result.body ?? '';
     if (result.jsonBody !== undefined) {
-      body = JSON.stringify(result.jsonBody);
+      out = JSON.stringify(result.jsonBody);
       outHeaders['Content-Type'] = 'application/json';
     }
-    return { status: result.status || 200, headers: outHeaders, body };
+    return { status: result.status || 200, headers: outHeaders, body: out };
   }
-  return { status: 404, headers: { 'Content-Type': 'application/json' }, body: '{"error":"not-found"}' };
+  return null;
+}
+
+async function handleStatic(req, url) {
+  const result = await serveStatic(req.method, url.pathname);
+  if (!result.shell) return result;
+  const html = await renderShell(result.body.toString('utf8'), { url: url.href, headers: requestHeaders(req) }, ctx);
+  return { ...result, body: html };
 }
 
 createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://localhost:${port}`);
-    const { status, headers, body } = url.pathname.startsWith('/api/') ? await handleApi(req, url) : await serveStatic(req.method, url.pathname);
+    const routed = await handleRoute(req, url);
+    const { status, headers, body } = routed
+      ?? (url.pathname.startsWith('/api/') ? jsonError(404, 'not-found') : await handleStatic(req, url));
     res.writeHead(status, { ...securityHeaders, ...headers }).end(req.method === 'HEAD' ? undefined : body);
   } catch (error) {
     console.error(error);

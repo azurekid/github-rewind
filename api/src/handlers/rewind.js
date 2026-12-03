@@ -33,11 +33,12 @@ export async function getRewind(req, ctx, deps = defaultDeps()) {
     return json(400, { error: 'bad-request', message: 'Use /api/rewind/<github-handle>/<year>.' });
   }
 
-  // A signed-in user's build may still be running after the OAuth callback redirected here.
-  const claimed = deps.builds?.get(login, year);
-  if (claimed) {
+  // A build for this city may already be running: a signed-in user's (the OAuth callback redirected here before it
+  // finished) or another visitor's. Wait for it instead of starting a second one.
+  const running = deps.builds?.get(login, year);
+  if (running) {
     try {
-      return serve(await claimed);
+      return serve(await running);
     } catch (error) {
       const known = error instanceof GitHubError;
       return json(known ? error.status : 500, { error: known ? error.code : 'build', message: known ? error.message : 'Signed in, but building your city failed. Please try again in a minute.' });
@@ -74,12 +75,19 @@ export async function getRewind(req, ctx, deps = defaultDeps()) {
     return refuse(503, { error: 'busy', message: `Commit City is very busy right now. ${SIGN_IN_HINT}` });
   }
 
-  try {
+  // Tracked, so "Remove my city" waits for this build; it re-checks the opt-out before storing anything.
+  const build = async () => {
     const token = await deps.getServerToken();
     const { data, rateLimit } = await deps.build(token, login, year, { now, source: 'public', claimed: existing?.claimed ?? null });
     if (rateLimit) deps.budget = { remaining: rateLimit.remaining, resetAt: Date.parse(rateLimit.resetAt) };
+    if (await store.getSnapshot(login, OPT_OUT_KEY)) throw new GitHubError(`@${login} has removed their Commit City.`, 410, 'opted-out');
     await store.putSnapshot(login, year, data);
-    return serve(data);
+    return data;
+  };
+  try {
+    // Re-checked right before starting (no await in between): a parallel request may have started one meanwhile.
+    const job = deps.builds && (deps.builds.get(login, year) ?? deps.builds.start(login, year, build, { keepFailure: false }));
+    return serve(await (job || build()));
   } catch (error) {
     if (error instanceof GitHubError) {
       if (error.code === 'rate') deps.budget = { remaining: 0, resetAt: now.getTime() + 60_000 };

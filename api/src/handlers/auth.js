@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { loginEnabled } from '../lib/config.js';
+import { GitHubError } from '../lib/github.js';
 import { parseYear, redirect, parseCookies, publicBaseUrl } from '../lib/http.js';
-import { newNonce, signState, verifyState, stateCookie, STATE_COOKIE } from '../lib/oauth.js';
+import { newNonce, signState, verifyState, stateCookie, STATE_COOKIE, ownerToken, ownerCookie } from '../lib/oauth.js';
 import { defaultDeps } from './deps.js';
 import { OPT_OUT_KEY } from './rewind.js';
 
@@ -41,15 +43,18 @@ export async function authCallback(req, ctx, deps = defaultDeps()) {
     token = await deps.exchangeCode(code, callbackUrl(req, cfg));
     const login = await deps.viewerLogin(token);
     if (payload.a === 'delete') {
+      // Opt out first: any build that starts from now on refuses to store, and builds already running are awaited.
+      await store.putSnapshot(login, OPT_OUT_KEY, { optedOutAt: now.toISOString(), id: randomUUID() });
       await deps.builds.settle(login);
-      await store.deleteSnapshots(login);
-      await store.putSnapshot(login, OPT_OUT_KEY, { optedOutAt: now.toISOString() });
+      await store.deleteSnapshots(login, { keep: [OPT_OUT_KEY] });
       return done('/?deleted=1');
     }
     const year = parseYear(payload.y, now) ?? now.getUTCFullYear();
     deps.builds.start(login, year, claimedBuild(deps, token, login, year, now)).catch(error => ctx.error?.(error));
     token = null; // the background build owns the token now and revokes it
-    return done(`/u/${encodeURIComponent(login)}/${year}?claimed=1`);
+    return redirect(`/u/${encodeURIComponent(login)}/${year}?claimed=1`, {
+      'Set-Cookie': [stateCookie('', { clear: true }), ownerCookie(ownerToken(login, cfg.sessionSecret, now.getTime()))]
+    });
   } catch (error) {
     ctx.error?.(error);
     return done(`/?error=${error.code === 'auth' ? 'auth' : 'build'}`);
@@ -59,15 +64,19 @@ export async function authCallback(req, ctx, deps = defaultDeps()) {
 }
 
 // Builds and stores the signed-in user's snapshot. The token is revoked as soon as the GitHub queries finish.
+// Signing in clears an earlier opt-out, but not one recorded while this build was running ("Remove my city").
 function claimedBuild(deps, token, login, year, now) {
   return async () => {
+    const before = (await deps.store.getSnapshot(login, OPT_OUT_KEY))?.id ?? null;
     let data;
     try {
       ({ data } = await deps.build(token, login, year, { now, source: 'github-login', claimed: now.toISOString() }));
     } finally {
       deps.revokeToken(token); // best effort and never rejects, so storing doesn't wait for it
     }
-    await Promise.all([deps.store.deleteSnapshot(login, OPT_OUT_KEY), deps.store.putSnapshot(login, year, data)]);
+    const after = await deps.store.getSnapshot(login, OPT_OUT_KEY);
+    if (after && (after.id ?? null) !== before) throw new GitHubError(`@${login} has removed their Commit City.`, 410, 'opted-out');
+    await Promise.all([after && deps.store.deleteSnapshot(login, OPT_OUT_KEY), deps.store.putSnapshot(login, year, data)]);
     return data;
   };
 }

@@ -1,5 +1,5 @@
-// Tracks sign-in builds that keep running after the OAuth callback has redirected the browser to the city page.
-// GET /api/rewind waits on a running build instead of serving an older snapshot or starting another build.
+// Tracks running builds: sign-in builds that keep going after the OAuth callback has redirected the browser to the
+// city page, and anonymous builds. GET /api/rewind waits on a running build instead of starting another one.
 // A finished build is dropped as soon as it has been stored, so the store (including opt-outs) is the source of truth
 // afterwards; a failed one stays visible for a minute so the city page can still report the error.
 const KEEP_FAILED_MS = 60_000;
@@ -11,12 +11,12 @@ export class BuildTracker {
     return `${String(login).toLowerCase()}/${year}`;
   }
 
-  start(login, year, run) {
+  start(login, year, run, { keepFailure = true } = {}) {
     const key = BuildTracker.key(login, year);
     const job = Promise.resolve().then(run);
     this.#jobs.set(key, job);
     const drop = () => { if (this.#jobs.get(key) === job) this.#jobs.delete(key); };
-    job.then(drop, () => setTimeout(drop, KEEP_FAILED_MS).unref());
+    job.then(drop, () => (keepFailure ? setTimeout(drop, KEEP_FAILED_MS).unref() : drop()));
     return job;
   }
 

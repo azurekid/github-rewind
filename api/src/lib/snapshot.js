@@ -8,19 +8,13 @@ const AI_PATTERNS = {
   other: /co-authored-by:[^\n]*(?:cursor|codex|devin|gemini|aider|chatgpt)/i
 };
 
-export const PROFILE_QUERY = `
-query Rewind($login: String!, $from: DateTime!, $to: DateTime!, $qMerged: String!, $qAgent: String!, $qAgentMerged: String!, $qExt: String!, $qExtMerged: String!) {
+// The core profile: everything the city needs. This is the shape that works with a GitHub App that has no permissions.
+const CORE_FIELDS = `
   rateLimit { cost remaining resetAt }
   owner: repositoryOwner(login: $login) { __typename }
   user(login: $login) {
     id login name avatarUrl bio createdAt url
     followers { totalCount }
-    following { totalCount }
-    organizations(first: 8) { totalCount nodes { login avatarUrl } }
-    sponsors { totalCount }
-    gists(privacy: PUBLIC) { totalCount }
-    starredRepositories { totalCount }
-    repositoryDiscussionComments(onlyAnswers: true) { totalCount }
     repositories(ownerAffiliations: OWNER, privacy: PUBLIC, first: 100, orderBy: { field: STARGAZERS, direction: DESC }) {
       totalCount
       nodes { name stargazerCount forkCount }
@@ -30,16 +24,8 @@ query Rewind($login: String!, $from: DateTime!, $to: DateTime!, $qMerged: String
       totalIssueContributions
       totalPullRequestContributions
       totalPullRequestReviewContributions
-      totalRepositoryContributions
       restrictedContributionsCount
       contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } }
-      repositoryContributions(first: 25) {
-        nodes { isRestricted occurredAt repository { name isPrivate stargazerCount primaryLanguage { name } } }
-      }
-      popularPullRequestContribution {
-        isRestricted
-        pullRequest { title number url comments { totalCount } repository { nameWithOwner isPrivate } }
-      }
       commitContributionsByRepository(maxRepositories: 25) {
         contributions { totalCount }
         repository { nameWithOwner name isPrivate owner { login } primaryLanguage { name } }
@@ -54,8 +40,37 @@ query Rewind($login: String!, $from: DateTime!, $to: DateTime!, $qMerged: String
   agent: search(query: $qAgent, type: ISSUE, first: 1) { issueCount }
   agentMerged: search(query: $qAgentMerged, type: ISSUE, first: 1) { issueCount }
   ext: search(query: $qExt, type: ISSUE, first: 1) { issueCount }
-  extMerged: search(query: $qExtMerged, type: ISSUE, first: 1) { issueCount }
-}`;
+  extMerged: search(query: $qExtMerged, type: ISSUE, first: 1) { issueCount }`;
+
+// Optional details, each under its own alias. GitHub may refuse some of them for a GitHub App without permissions; a
+// refused field nulls only its own alias, never the core user, so the city is still built.
+const EXTRA_FIELDS = `
+  xOrgs: user(login: $login) { organizations(first: 8) { totalCount nodes { login avatarUrl } } }
+  xFollowing: user(login: $login) { following { totalCount } }
+  xSponsors: user(login: $login) { sponsors { totalCount } }
+  xGists: user(login: $login) { gists(privacy: PUBLIC) { totalCount } }
+  xStarred: user(login: $login) { starredRepositories { totalCount } }
+  xAnswers: user(login: $login) { repositoryDiscussionComments(onlyAnswers: true) { totalCount } }
+  xFounded: user(login: $login) {
+    contributionsCollection(from: $from, to: $to) {
+      totalRepositoryContributions
+      repositoryContributions(first: 25) {
+        nodes { isRestricted occurredAt repository { name isPrivate stargazerCount primaryLanguage { name } } }
+      }
+    }
+  }
+  xPopular: user(login: $login) {
+    contributionsCollection(from: $from, to: $to) {
+      popularPullRequestContribution {
+        isRestricted
+        pullRequest { title number url comments { totalCount } repository { nameWithOwner isPrivate } }
+      }
+    }
+  }`;
+
+const VARIABLES = '$login: String!, $from: DateTime!, $to: DateTime!, $qMerged: String!, $qAgent: String!, $qAgentMerged: String!, $qExt: String!, $qExtMerged: String!';
+export const PROFILE_QUERY = `query Rewind(${VARIABLES}) {${CORE_FIELDS}${EXTRA_FIELDS}\n}`;
+export const CORE_QUERY = `query RewindCore(${VARIABLES}) {${CORE_FIELDS}\n}`;
 
 export function commitHistoryQuery(repos, { stats = false } = {}) {
   const fields = stats ? 'message authoredDate additions deletions' : 'message authoredDate';
@@ -80,17 +95,24 @@ export function yearRange(year, now = new Date()) {
 export async function fetchRaw(token, login, year, { now = new Date(), fetchImpl } = {}) {
   const { from, to } = yearRange(year, now);
   const span = `${year}-01-01..${year}-12-31`;
-  const q1 = await graphql(token, PROFILE_QUERY, {
+  const vars = {
     login, from, to,
     qMerged: `author:${login} is:pr is:merged created:${span}`,
     qAgent: `is:pr author:app/copilot-swe-agent involves:${login} created:${span}`,
     qAgentMerged: `is:pr author:app/copilot-swe-agent involves:${login} is:merged created:${span}`,
     qExt: `author:${login} is:pr -user:${login} created:${span}`,
     qExtMerged: `author:${login} is:pr is:merged -user:${login} created:${span}`
-  }, { fetchImpl });
+  };
+  let { data: q1, errors } = await graphql(token, PROFILE_QUERY, vars, { fetchImpl, withErrors: true });
+  // If GitHub still nulled the user although the account exists, fall back to the core query.
+  if (!q1?.user && errors.length && q1?.owner?.__typename === 'User') {
+    ({ data: q1, errors } = await graphql(token, CORE_QUERY, vars, { fetchImpl, withErrors: true }));
+  }
   if (!q1?.user) {
     if (q1?.owner?.__typename === 'Organization') throw new GitHubError(`@${login} is an organization. Enter a personal GitHub handle.`, 404, 'org');
-    throw new GitHubError(`GitHub user “${login}” not found.`, 404, 'not-found');
+    // Only a missing account is "not found"; anything else (a refused field, a timeout) is reported as GitHub's error.
+    if (!q1?.owner && errors.every(e => e.type === 'NOT_FOUND')) throw new GitHubError(`GitHub user “${login}” not found.`, 404, 'not-found');
+    throw new GitHubError(`GitHub returned an error for @${login}: ${errors.find(e => e.type !== 'NOT_FOUND')?.message || 'no profile data'}`, 502, 'upstream');
   }
 
   const repos = q1.user.contributionsCollection.commitContributionsByRepository
@@ -100,12 +122,13 @@ export async function fetchRaw(token, login, year, { now = new Date(), fetchImpl
   let commits = [];
   if (repos.length) {
     try {
-      const vars = { userId: q1.user.id, since: from, until: to };
-      // Diff stats (lines added/deleted) can make GitHub time out on very large histories; retry without them.
-      const q2 = await graphql(token, commitHistoryQuery(repos, { stats: true }), vars, { fetchImpl }).catch(error => {
+      const history = { userId: q1.user.id, since: from, until: to };
+      // Diff stats can time out on large histories, which GitHub reports as errors next to partial data.
+      const withStats = await graphql(token, commitHistoryQuery(repos, { stats: true }), history, { fetchImpl, withErrors: true }).catch(error => {
         if (error.code === 'rate') throw error;
-        return graphql(token, commitHistoryQuery(repos), vars, { fetchImpl });
+        return null;
       });
+      const q2 = withStats && !withStats.errors.length ? withStats.data : await graphql(token, commitHistoryQuery(repos), history, { fetchImpl });
       commits = repos.flatMap((r, i) => (q2?.[`r${i}`]?.defaultBranchRef?.target?.history?.nodes || []).map(n => ({ ...n, repo: r.nameWithOwner })));
     } catch (error) {
       if (error.code === 'rate') throw error;
@@ -201,10 +224,12 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
   const agentPrs = q1.agent?.issueCount ?? 0;
   const agentPrsMerged = q1.agentMerged?.issueCount ?? 0;
   const repoNodes = u.repositories.nodes || [];
-  const founded = (cc.repositoryContributions?.nodes || [])
+  // Optional details live under their own aliases (see EXTRA_FIELDS); any of them may be null.
+  const built = q1.xFounded?.contributionsCollection;
+  const founded = built && (built.repositoryContributions?.nodes || [])
     .filter(n => !n.isRestricted && n.repository && !n.repository.isPrivate)
     .map(n => ({ name: n.repository.name, date: n.occurredAt.slice(0, 10), stars: n.repository.stargazerCount, language: n.repository.primaryLanguage?.name || null }));
-  const popular = cc.popularPullRequestContribution;
+  const popular = q1.xPopular?.contributionsCollection?.popularPullRequestContribution;
   const popularPr = popular && !popular.isRestricted && popular.pullRequest && !popular.pullRequest.repository.isPrivate ? popular.pullRequest : null;
 
   return {
@@ -221,15 +246,15 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       avatar_url: u.avatarUrl,
       bio: u.bio,
       followers: u.followers.totalCount,
-      following: u.following?.totalCount ?? 0,
+      following: q1.xFollowing?.following?.totalCount ?? null,
       public_repos: u.repositories.totalCount,
       created_at: u.createdAt,
       html_url: u.url,
-      organizations: (u.organizations?.nodes || []).map(o => ({ login: o.login, avatar_url: o.avatarUrl })),
-      orgCount: u.organizations?.totalCount ?? 0,
-      sponsors: u.sponsors?.totalCount ?? 0,
-      gists: u.gists?.totalCount ?? 0,
-      starred: u.starredRepositories?.totalCount ?? 0
+      organizations: (q1.xOrgs?.organizations?.nodes || []).map(o => ({ login: o.login, avatar_url: o.avatarUrl })),
+      orgCount: q1.xOrgs?.organizations?.totalCount ?? 0,
+      sponsors: q1.xSponsors?.sponsors?.totalCount ?? null,
+      gists: q1.xGists?.gists?.totalCount ?? null,
+      starred: q1.xStarred?.starredRepositories?.totalCount ?? null
     },
     calendar,
     total: cc.contributionCalendar.totalContributions,
@@ -253,7 +278,7 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       lines: lines.commits ? lines : null,
       lastCall: lastCall && { date: lastCall.date, time: lastCall.time, repo: lastCall.repo }
     },
-    founded: { count: cc.totalRepositoryContributions ?? founded.length, repos: founded },
+    founded: founded ? { count: built.totalRepositoryContributions ?? founded.length, repos: founded } : null,
     landmark: repoNodes[0]?.stargazerCount ? { name: repoNodes[0].name, stars: repoNodes[0].stargazerCount, forks: repoNodes[0].forkCount } : null,
     popularPr: popularPr && { title: popularPr.title.slice(0, 140), repo: popularPr.repository.nameWithOwner, number: popularPr.number, url: popularPr.url, comments: popularPr.comments.totalCount },
     languages: sortDesc(languages).slice(0, 6),
@@ -266,7 +291,7 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       topExternal: sortDesc(external).slice(0, 6),
       starsOwned: repoNodes.reduce((a, r) => a + r.stargazerCount, 0),
       forksOwned: repoNodes.reduce((a, r) => a + r.forkCount, 0),
-      answers: u.repositoryDiscussionComments?.totalCount ?? 0
+      answers: q1.xAnswers?.repositoryDiscussionComments?.totalCount ?? 0
     }
   };
 }

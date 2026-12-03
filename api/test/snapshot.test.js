@@ -13,20 +13,9 @@ export function sampleQ1() {
     user: {
       id: 'U_1', login: 'OctoCat', name: 'Octo Cat', avatarUrl: 'https://avatars.githubusercontent.com/u/1', bio: 'hi', createdAt: '2011-01-25T18:44:36Z', url: 'https://github.com/OctoCat',
       followers: { totalCount: 42 },
-      following: { totalCount: 7 },
-      organizations: { totalCount: 1, nodes: [{ login: 'acme', avatarUrl: 'https://avatars.githubusercontent.com/u/9' }] },
-      sponsors: { totalCount: 2 }, gists: { totalCount: 5 }, starredRepositories: { totalCount: 300 }, repositoryDiscussionComments: { totalCount: 4 },
       repositories: { totalCount: 8, nodes: [{ name: 'city', stargazerCount: 100, forkCount: 7 }, { name: 'tiny', stargazerCount: 5, forkCount: 1 }] },
       contributionsCollection: {
-        totalCommitContributions: 30, totalIssueContributions: 2, totalPullRequestContributions: 10, totalPullRequestReviewContributions: 4, totalRepositoryContributions: 3, restrictedContributionsCount: 3,
-        repositoryContributions: {
-          nodes: [
-            { isRestricted: false, occurredAt: '2026-01-02T10:00:00Z', repository: { name: 'city', isPrivate: false, stargazerCount: 100, primaryLanguage: { name: 'TypeScript' } } },
-            { isRestricted: false, occurredAt: '2026-02-01T10:00:00Z', repository: { name: 'secret-lab', isPrivate: true, stargazerCount: 0, primaryLanguage: null } },
-            { isRestricted: true, occurredAt: '2026-02-02T10:00:00Z', repository: null }
-          ]
-        },
-        popularPullRequestContribution: { isRestricted: false, pullRequest: { title: 'Add neon rain', number: 12, url: 'https://github.com/acme/engine/pull/12', comments: { totalCount: 31 }, repository: { nameWithOwner: 'acme/engine', isPrivate: false } } },
+        totalCommitContributions: 30, totalIssueContributions: 2, totalPullRequestContributions: 10, totalPullRequestReviewContributions: 4, restrictedContributionsCount: 3,
         contributionCalendar: {
           totalContributions: 49,
           weeks: [
@@ -42,7 +31,26 @@ export function sampleQ1() {
         pullRequestContributionsByRepository: [repo('acme/engine', 3), repo('other/docs', 1), repo('OctoCat/city', 6)]
       }
     },
-    merged: { issueCount: 8 }, agent: { issueCount: 2 }, agentMerged: { issueCount: 1 }, ext: { issueCount: 4 }, extMerged: { issueCount: 3 }
+    merged: { issueCount: 8 }, agent: { issueCount: 2 }, agentMerged: { issueCount: 1 }, ext: { issueCount: 4 }, extMerged: { issueCount: 3 },
+    xOrgs: { organizations: { totalCount: 1, nodes: [{ login: 'acme', avatarUrl: 'https://avatars.githubusercontent.com/u/9' }] } },
+    xFollowing: { following: { totalCount: 7 } },
+    xSponsors: { sponsors: { totalCount: 2 } },
+    xGists: { gists: { totalCount: 5 } },
+    xStarred: { starredRepositories: { totalCount: 300 } },
+    xAnswers: { repositoryDiscussionComments: { totalCount: 4 } },
+    xFounded: {
+      contributionsCollection: {
+        totalRepositoryContributions: 3,
+        repositoryContributions: {
+          nodes: [
+            { isRestricted: false, occurredAt: '2026-01-02T10:00:00Z', repository: { name: 'city', isPrivate: false, stargazerCount: 100, primaryLanguage: { name: 'TypeScript' } } },
+            { isRestricted: false, occurredAt: '2026-02-01T10:00:00Z', repository: { name: 'secret-lab', isPrivate: true, stargazerCount: 0, primaryLanguage: null } },
+            { isRestricted: true, occurredAt: '2026-02-02T10:00:00Z', repository: null }
+          ]
+        }
+      }
+    },
+    xPopular: { contributionsCollection: { popularPullRequestContribution: { isRestricted: false, pullRequest: { title: 'Add neon rain', number: 12, url: 'https://github.com/acme/engine/pull/12', comments: { totalCount: 31 }, repository: { nameWithOwner: 'acme/engine', isPrivate: false } } } } }
   };
 }
 
@@ -116,7 +124,7 @@ test('buildSnapshot adds founded repos, landmark, popular PR, community and comm
   assert.equal(JSON.stringify(s).includes('secret-lab'), false);
 
   const q1 = sampleQ1();
-  q1.user.contributionsCollection.popularPullRequestContribution.pullRequest.repository.isPrivate = true;
+  q1.xPopular.contributionsCollection.popularPullRequestContribution.pullRequest.repository.isPrivate = true;
   const withoutStats = buildSnapshot({ q1, commits: commits.map(({ additions, deletions, ...c }) => c) }, { year: 2026, now: new Date('2026-06-01T12:00:00Z') });
   assert.equal(withoutStats.popularPr, null);
   assert.equal(withoutStats.commitSample.lines, null);
@@ -135,4 +143,46 @@ test('fetchRaw retries the commit sample without diff stats when GitHub fails on
   const raw = await fetchRaw('token', 'OctoCat', 2026, { now: new Date('2026-06-01T12:00:00Z'), fetchImpl });
   assert.equal(queries.length, 3);
   assert.equal(raw.commits.length, 1);
+});
+
+// Replays canned GraphQL responses: one per request, in order.
+function githubReplay(...responses) {
+  const queries = [];
+  const fetchImpl = async (url, { body }) => {
+    queries.push(JSON.parse(body).query);
+    const json = responses[Math.min(queries.length, responses.length) - 1];
+    return { ok: true, status: 200, json: async () => json };
+  };
+  return { fetchImpl, queries };
+}
+const denied = path => ({ type: 'FORBIDDEN', path, message: 'Resource not accessible by integration' });
+const NOW = new Date('2026-06-01T12:00:00Z');
+const emptyHistory = { data: {} };
+
+test('details GitHub refuses are dropped, and the city is still built', async () => {
+  const q1 = sampleQ1();
+  for (const alias of ['xOrgs', 'xGists', 'xStarred', 'xAnswers', 'xFounded', 'xPopular']) q1[alias] = null;
+  const { fetchImpl } = githubReplay({ data: q1, errors: [denied(['xGists', 'gists']), denied(['xOrgs', 'organizations'])] }, emptyHistory);
+  const s = buildSnapshot(await fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl }), { year: 2026, now: NOW });
+  assert.equal(s.user.login, 'OctoCat');
+  assert.equal(s.total, 49);
+  assert.equal(s.founded, null);
+  assert.equal(s.popularPr, null);
+  assert.equal(s.user.gists, null);
+  assert.deepEqual(s.user.organizations, []);
+});
+
+test('falls back to the core query when GitHub nulls an existing user', async () => {
+  const blanked = { ...sampleQ1(), user: null };
+  const { fetchImpl, queries } = githubReplay({ data: blanked, errors: [denied(['user', 'sponsors'])] }, { data: sampleQ1() }, emptyHistory);
+  const raw = await fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl });
+  assert.equal(raw.q1.user.login, 'OctoCat');
+  assert.match(queries[1], /query RewindCore/);
+});
+
+test('only a missing account is reported as "not found"', async () => {
+  const missing = githubReplay({ data: { ...sampleQ1(), owner: null, user: null }, errors: [{ type: 'NOT_FOUND', path: ['user'], message: 'Could not resolve to a User' }] });
+  await assert.rejects(fetchRaw('token', 'nobody', 2026, { now: NOW, fetchImpl: missing.fetchImpl }), { code: 'not-found' });
+  const refused = githubReplay({ data: { ...sampleQ1(), user: null }, errors: [denied(['user'])] });
+  await assert.rejects(fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl: refused.fetchImpl }), { code: 'upstream', message: /Resource not accessible by integration/ });
 });

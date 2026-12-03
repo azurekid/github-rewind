@@ -5,6 +5,7 @@ import { MemoryStore } from '../src/lib/store.js';
 import { GitHubError } from '../src/lib/github.js';
 import { SCHEMA_VERSION } from '../src/lib/snapshot.js';
 import { getRewind, OPT_OUT_KEY } from '../src/handlers/rewind.js';
+import { BuildTracker } from '../src/lib/builds.js';
 
 const NOW = new Date('2026-06-01T12:00:00Z');
 
@@ -104,4 +105,29 @@ test('maps GitHub errors to HTTP statuses', async () => {
   const res = await getRewind(req('ghost', 2026), {}, deps);
   assert.equal(res.status, 404);
   assert.equal(res.jsonBody.error, 'not-found');
+});
+
+test('concurrent lookups share one anonymous build', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { deps, builds } = makeDeps();
+  const build = deps.build;
+  Object.assign(deps, { builds: new BuildTracker(), build: async (...args) => { await gate; return build(...args); } });
+  const pending = [getRewind(req('busy', 2026), {}, deps), getRewind(req('busy', 2026, { ip: '5.6.7.8' }), {}, deps)];
+  await new Promise(resolve => setTimeout(resolve, 5));
+  release();
+  assert.deepEqual((await Promise.all(pending)).map(res => res.status), [200, 200]);
+  assert.equal(builds.length, 1);
+});
+
+test('an anonymous build that finishes after an opt-out is not stored', async () => {
+  const { deps } = makeDeps();
+  const build = deps.build;
+  deps.build = async (...args) => {
+    await deps.store.putSnapshot('leaving', OPT_OUT_KEY, { optedOutAt: NOW.toISOString() });
+    return build(...args);
+  };
+  const res = await getRewind(req('leaving', 2026), {}, deps);
+  assert.equal(res.status, 410);
+  assert.equal(await deps.store.getSnapshot('leaving', 2026), null);
 });

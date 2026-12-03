@@ -219,10 +219,36 @@ dialog { padding: 0; border: 0; border-left: .1875rem solid var(--y); background
 dialog::backdrop { background: rgba(0, 0, 0, .75); backdrop-filter: blur(.25rem); }
 .share-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: 1.5rem 1.75rem 0; }
 .share-head h2 { margin: 0; font: 2.125rem/1 var(--title); text-transform: uppercase; }
-.share-body { display: grid; grid-template-columns: 1.1fr 1fr; gap: 1.75rem; padding: 1.25rem 1.75rem 1.75rem; align-items: center; }
-#card { width: 100%; height: auto; display: block; }
-.share-side { display: flex; flex-direction: column; align-items: flex-start; gap: .875rem; }
+dialog#share { width: min(78rem, calc(100vw - 2rem)); }
+.share-body { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(19rem, 1fr); gap: 1.75rem; padding: 1.25rem 1.75rem 1.75rem; align-items: start; }
+.share-body[data-format="portrait"] { grid-template-columns: minmax(0, 1fr) minmax(19rem, 1fr); }
+.share-preview { position: relative; }
+#card, #card-gif { width: 100%; height: auto; display: block; }
+#card[hidden], #card-gif[hidden], .card-rec[hidden] { display: none; }
+.share-body[data-format="portrait"] #card { width: auto; max-width: 100%; max-height: calc(100dvh - 12rem); margin: 0 auto; }
+.card-rec { position: absolute; top: .75rem; right: .75rem; display: flex; align-items: center; gap: .375rem; padding: .25rem .625rem; background: rgba(0, 0, 0, .7); font: .75rem var(--mono); color: #fff; }
+.card-rec i { width: .5rem; height: .5rem; border-radius: 50%; background: var(--r); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.share-side { display: flex; flex-direction: column; align-items: stretch; gap: .75rem; min-width: 0; }
 .share-side p { margin: 0; color: #cdd7e3; }
+.share-side .fine { margin: 0; }
+.share-label { font: 700 .6875rem var(--hud); letter-spacing: .1875rem; text-transform: uppercase; color: var(--muted); }
+.share-formats { display: grid; grid-template-columns: repeat(3, 1fr); gap: .375rem; margin: 0; padding: 0; border: 0; min-width: 0; }
+.share-formats legend { padding: 0; margin-bottom: .375rem; }
+.share-formats label { position: relative; cursor: pointer; }
+.share-formats input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.share-formats span { display: grid; gap: .125rem; padding: .5rem .625rem; border: .0625rem solid rgba(255, 255, 255, .16); font: 700 .875rem/1.1 var(--hud); letter-spacing: .0625rem; text-transform: uppercase; color: var(--ink); }
+.share-formats small { font: .625rem var(--mono); letter-spacing: 0; color: var(--muted); }
+.share-formats input:checked + span { border-color: var(--y); background: rgba(252, 238, 10, .08); color: var(--y); }
+.share-formats input:focus-visible + span { outline: .125rem solid var(--c); outline-offset: .125rem; }
+.share-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.share-actions .cp-btn:disabled { opacity: .45; cursor: progress; }
+.share-text { width: 100%; min-height: 7.5rem; resize: vertical; padding: .625rem .75rem; border: .0625rem solid rgba(255, 255, 255, .14); border-left: .125rem solid var(--c); background: rgba(0, 0, 0, .45); color: var(--ink); font: .8125rem/1.5 var(--mono); }
+.share-text:focus-visible { outline: .125rem solid var(--c); outline-offset: .125rem; }
+.share-social { display: grid; grid-template-columns: repeat(3, 1fr); gap: .375rem; }
+.share-social a, .share-copy { display: flex; align-items: center; justify-content: center; padding: .5rem .375rem; border: .0625rem solid rgba(255, 255, 255, .16); background: none; color: var(--ink); font: 700 .75rem var(--hud); letter-spacing: .09375rem; text-transform: uppercase; text-decoration: none; cursor: pointer; }
+.share-social a:hover, .share-social a:focus-visible, .share-copy:hover, .share-copy:focus-visible { border-color: var(--c); color: var(--c); outline: none; }
+.share-copy { border-style: dashed; }
 
 /* Jack-in form */
 .jack-form { display: grid; gap: .625rem; margin-top: .875rem; }
@@ -307,8 +333,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .75); backdrop-filter: blur(.25rem)
   .icon-btn { width: 2.625rem; height: 2.625rem; }
   .icon-btn.primary { width: 3.125rem; height: 3.125rem; }
   .explore-panel { top: auto; bottom: 5.25rem; left: .75rem; right: .75rem; width: auto; max-height: 46dvh; }
-  .share-body { grid-template-columns: 1fr; }
-  #card { max-width: 21.25rem; margin: 0 auto; }
+  .share-body, .share-body[data-format="portrait"] { grid-template-columns: 1fr; }
+  .share-body[data-format="portrait"] #card { max-width: 21.25rem; }
 }
 @media (max-width: 560px) {
   .logo b { font-size: 1.25rem; }
@@ -399,8 +425,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .75); backdrop-filter: blur(.25rem)
   .explore-panel { top: 3.125rem; bottom: 3.625rem; right: .75rem; left: auto; width: min(21.25rem, 45vw); max-height: none; padding: .875rem; }
   .explore-head h2 { font-size: .8125rem; }
   dialog { max-height: calc(100dvh - 1rem); }
-  .share-body { grid-template-columns: 1fr 1fr; padding: .75rem 1.25rem 1.25rem; gap: 1rem; }
-  #card { max-height: 62dvh; width: auto; max-width: 100%; }
+  .share-body, .share-body[data-format="portrait"] { grid-template-columns: 1fr 1fr; padding: .75rem 1.25rem 1.25rem; gap: 1rem; }
+  .share-body[data-format="portrait"] #card { max-height: 62dvh; }
+  .share-text { min-height: 4.5rem; }
   .share-head { padding: .875rem 1.25rem 0; }
   .share-head h2 { font-size: 1.5rem; }
   .loader-logo { font-size: 2.75rem; }
@@ -412,4 +439,19 @@ dialog::backdrop { background: rgba(0, 0, 0, .75); backdrop-filter: blur(.25rem)
 @media (max-height: 340px) and (orientation: landscape) {
   .intro-lead { display: none; }
   .jack-or { letter-spacing: .0625rem; }
+}
+
+/* Short desktop and laptop screens (e.g. 1280 × 620 with browser chrome): a smaller minimap and a compact intro, so the
+   whole panel, including its buttons, fits between the HUD bars. */
+@media (min-width: 981px) and (max-height: 820px) and (min-height: 501px) {
+  .minimap-wrap, #minimap { width: 7.5rem; height: 7.5rem; }
+  .chapter-panel { margin-bottom: 2.75rem; max-height: calc(100% - 2.75rem) !important; padding: 1.125rem 1.5rem 1.25rem; scrollbar-width: thin; scrollbar-color: var(--y) transparent; }
+  .chapter-panel h1, .chapter-panel h2 { font-size: clamp(1.625rem, 2.6vw, 2.25rem); margin-bottom: .375rem; }
+  .chapter-panel .panel-tag { margin-bottom: .625rem; }
+  .lead { font-size: 1rem; line-height: 1.4; }
+  .cta-row { margin-top: .875rem; }
+  .jack-form { grid-template-columns: 1fr auto auto; gap: .5rem; margin-top: .625rem; }
+  .jack-form > :not(.jack-label, .jack-row) { grid-column: 1 / -1; }
+  .jack-row { display: contents; }
+  .gh-login { padding-top: .625rem; padding-bottom: .5625rem; }
 }

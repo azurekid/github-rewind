@@ -1,19 +1,23 @@
 # GitHub Rewind: Commit City
 
-A year-in-review for developers, rendered as a 3D cyberpunk city. Every day you contributed becomes a skyscraper, and every month is a district (a city block laid out like a calendar page); the busier the day, the taller the tower. Cinematic "missions" fly and drive through the streets to walk through your year: peak day, coding rhythm, languages, human vs AI commits, open-source work, repos you founded, your most talked-about PR, streaks, and a developer class. An original cyberpunk techno soundtrack, synthesized live in the browser, plays along. Ends with a shareable PNG card and a link like `/u/<handle>/<year>`.
+A year-in-review for developers, rendered as a 3D cyberpunk city. Every day you contributed becomes a skyscraper, and every month is a district (a city block laid out like a calendar page); the busier the day, the taller the tower. Cinematic "missions" fly and drive through the streets to walk through your year: peak day, coding rhythm, languages, human vs AI commits, open-source work, repos you founded, your most talked-about PR, streaks, and a developer class. An original deep-house soundtrack, synthesized live in the browser, plays along. Ends with share cards (landscape or portrait PNG, or an animated GIF of the city at night), ready-made posts for the big social networks, and a link like `/u/<handle>/<year>` that unfurls with a preview image.
 
 ## Architecture
 
 ```
 Browser (app/)  ──►  Azure App Service (Linux, Node)   https://github-rewind.azurewebsites.net
-                     ├─ static site: index.html, assets/city.{js,css}  (Three.js, WebGL), assets/music.js (Web Audio)
+                     ├─ static site: index.html, assets/city.{js,css}  (Three.js, WebGL), assets/music.js (Web Audio),
+                     │                assets/gif-worker.js (GIF encoder)
+                     │  index.html is the app shell; the server fills in its title and link-preview tags per page
                      └─ API (api/server.js)
                          ├─ GET /api/rewind/{login}/{year}   cached snapshot, or build one
                          ├─ GET /api/auth/login | callback   "Sign in with GitHub" (GitHub App)
-                         └─ GET /api/config                  feature flags for the frontend
+                         ├─ GET /api/config                  feature flags for the frontend
+                         ├─ PUT /api/card/{login}/{year}     owner uploads the city's link-preview image
+                         └─ GET /og/{login}/{year}.jpg       link-preview image (falls back to assets/og.jpg)
                                │
                                ├─► GitHub GraphQL API   (2 queries per city)
-                               └─► Azure Storage        blobs: snapshots/<login>/<year>.json
+                               └─► Azure Storage        blobs: snapshots/<login>/<year>.json, <login>/<year>.jpg
                                                         table: ratelimits
 ```
 
@@ -106,7 +110,7 @@ npm test
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub App sign-in | (sign-in hidden) |
 | `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY` | Server token for anonymous lookups (private key as PEM or base64) | (lookups disabled) |
 | `GITHUB_TOKEN` | Local-dev alternative to the App credentials | |
-| `SESSION_SECRET` | Signs OAuth state, salts IP hashes | required |
+| `SESSION_SECRET` | Signs OAuth state and the owner cookie, salts IP hashes | required |
 | `STORAGE_CONNECTION_STRING` | Azure Storage for snapshots and counters | local `.data/` |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Optional bot check on anonymous builds | off |
 | `ANON_BUILDS_PER_IP_PER_HOUR` | Per-IP anonymous build limit | 10 |
@@ -118,14 +122,33 @@ npm test
 
 - Sign-in requests **no permissions**: the app cannot read code or private repositories. Private contributions appear only as a count, and only if the user enabled *Include private contributions on my profile* on GitHub.
 - User tokens are used once to build the snapshot and then **revoked**. Nothing but the public snapshot is stored.
-- **Remove my city** (`/api/auth/login?action=delete`) deletes all stored snapshots for the signed-in user and blocks anonymous rebuilds until they sign in again.
+- **Remove my city** (`/api/auth/login?action=delete`) deletes all stored snapshots and preview images for the signed-in user and blocks anonymous rebuilds until they sign in again.
+- After sign-in, a `rw_owner` cookie (signed, HttpOnly, valid for a day, sent only to `/api/card`) lets the owner's browser upload the city's link-preview image. It holds the login, not a GitHub token.
 - Client IPs are only stored as salted hashes in hourly rate-limit counters.
 
 ## In the city
 
 - **Layout:** each month is one district, a block on the city's 30-unit road grid, with January–April nearest the plaza. Inside a district, weeks are columns and weekdays are rows, with the weekend across a narrow street. A rain-soaked pedestrian plaza in front of the city mirrors the skyline and the neon repo billboards; the starter screen looks across it. The tour mixes street-level drives, drone shots and a top-down map.
-- **Soundtrack:** `app/assets/music.js` synthesizes original cyberpunk techno with the Web Audio API (distorted kick, rolling bass, acid line, metallic hats, laser zaps), so there are no audio files to host or license. Music is on by default: browsers only allow sound after a user gesture, so the music button pulses until the first click, tap or key press, then a lobby loop plays. Starting the tour cues the tour arrangement on the next bar line. At 130 BPM each mission is exactly 3 bars (about 5.5 s), so mission changes land on the downbeat. Toggle with the music button or **M**; muting is remembered, and the music pauses in background tabs.
+- **Soundtrack:** `app/assets/music.js` synthesizes an original deep-house track with the Web Audio API (four-on-the-floor kick with sidechain pump, claps, offbeat hats, a bassline, ninth-chord stabs and pads, a breakdown and a drop), so there are no audio files to host or license. Music is on by default: browsers only allow sound after a user gesture, so the music button pulses until the first click, tap or key press, then a lobby loop plays. Starting the tour (or unmuting during it) cues the tour arrangement on the next bar line. At 120 BPM each mission is exactly 3 bars (6 s), so mission changes land on the downbeat. Toggle with the music button or **M**; muting is remembered, and the music pauses in background tabs.
+- **Repo billboards** stutter like failing neon tubes, twice every 2.5 s (not with *reduce motion*).
 - **Screens:** CSS sizes are in `rem`. The root size stays 16px up to 1920×1080 and grows with the viewport beyond that (2× on 4K). On phones, mission intel is shown by default (hide it with **Intel**), and in landscape the sign-in form uses a single row.
+
+## Sharing
+
+**Save card** opens the export dialog:
+
+| Format | Size | Notes |
+| --- | --- | --- |
+| Landscape PNG | 1600 × 900 (16:9) | Shows uncropped on X, LinkedIn, Bluesky and Facebook. The city sits right of center; the player and numbers on the left. |
+| Animated GIF | 960 × 540 (16:9), 5 s loop | Rendered from a fixed camera, so only the lights, signs, billboards, traffic and rain move; all the blinking repeats within 5 s, so it loops cleanly. Typically 1–3.5 MB. |
+| Portrait PNG | 1080 × 1350 (4:5) | For feeds that favour tall images (Instagram, LinkedIn mobile). |
+
+- Every card is a fresh, clean render (no tour highlights). It opens on the entrance view across the wet plaza; **New angle** picks a different one of nine shots each time, without repeats until all have been used.
+- The GIF is rendered in the browser: frames come from the WebGL scene and stream to a Web Worker that encodes them with [gifenc](https://github.com/mattdesl/gifenc), loaded from jsDelivr like Three.js. It uses one palette, ordered dithering, and stores only pixels that visibly change between frames.
+- All cards carry "BUILT BY @AZUREKID" and the city's link.
+- **Post text** is prefilled (editable) with the year's headline and `#GitHubRewind #CommitCity #azurekid`. The **X, LinkedIn, Bluesky, Threads, Facebook, Reddit and WhatsApp** buttons open each site's composer with it; Facebook and Reddit only take the link. Social sites can't attach an image from a link, so download the card first and add it to the post. On phones, **Share…** sends the image and text to any app through the system share sheet.
+
+**Link previews (SEO):** `index.html` is served as an app shell whose `<!-- meta:start -->` block the server replaces per page (`api/src/handlers/page.js`). City pages get a title like *@octocat's Commit City 2026*, a description with the year's numbers, a canonical URL, and Open Graph and Twitter card tags. The preview image is `assets/og.jpg` (the entrance view), or for a city whose owner signed in, that city's own entrance shot: after sign-in the browser renders it (1200 × 630 JPEG) and uploads it to `PUT /api/card/{login}/{year}`. Uploads are owner-only, JPEG-only, at most 600 KB and rate-limited. Removed cities fall back to the defaults with `noindex`. `robots.txt` keeps crawlers out of `/api/`. Only stored data is read: rendering meta tags never calls GitHub.
 
 ## What the numbers mean
 

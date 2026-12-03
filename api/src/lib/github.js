@@ -13,7 +13,9 @@ export class GitHubError extends Error {
 
 const b64url = input => Buffer.from(input).toString('base64url');
 
-export async function graphql(token, query, variables = {}, { fetchImpl = fetch } = {}) {
+// With `withErrors`, partial results are returned as { data, errors } so callers can tell a denied field from a
+// missing user (GitHub nulls the nearest nullable parent of a field it refuses).
+export async function graphql(token, query, variables = {}, { fetchImpl = fetch, withErrors = false } = {}) {
   const res = await fetchImpl(`${API}/graphql`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'User-Agent': UA },
@@ -27,7 +29,7 @@ export async function graphql(token, query, variables = {}, { fetchImpl = fetch 
     if (json.errors.some(e => e.type === 'RATE_LIMITED')) throw new GitHubError('GitHub rate limit reached. Try again shortly.', 429, 'rate');
     if (!json.data) throw new GitHubError(json.errors[0]?.message || 'GitHub GraphQL error.', 502, 'upstream');
   }
-  return json.data;
+  return withErrors ? { data: json.data, errors: json.errors || [] } : json.data;
 }
 
 export function appJwt(appId, privateKeyPem, now = Date.now()) {

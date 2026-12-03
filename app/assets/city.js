@@ -722,9 +722,9 @@ function buildScene(d, s) {
   composer.addPass(new RenderPass(scene, camera));
   composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.8, 0.5, 0.42));
   gradePass = new ShaderPass({
-    uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGlitch: { value: 0 }, uRes: { value: new THREE.Vector2(innerWidth, innerHeight) } },
+    uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGlitch: { value: 0 }, uGrain: { value: 1 }, uRes: { value: new THREE.Vector2(innerWidth, innerHeight) } },
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime; uniform float uGlitch; uniform vec2 uRes; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime; uniform float uGlitch; uniform float uGrain; uniform vec2 uRes; varying vec2 vUv;
       float h1(float n){ return fract(sin(n) * 43758.5453); }
       void main(){
         vec2 uv = vUv;
@@ -741,7 +741,7 @@ function buildScene(d, s) {
         col = mix(col, col * vec3(0.8, 1.05, 1.18), (1.0 - smoothstep(0.0, 0.35, l)) * 0.6);
         col = mix(col, col * vec3(1.12, 1.04, 0.86), smoothstep(0.5, 1.2, l) * 0.4);
         float n = fract(sin(dot(vUv * uRes + uTime * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
-        col += (n - 0.5) * 0.022;
+        col += (n - 0.5) * 0.022 * uGrain;
         col *= 1.0 - dot(dir, dir) * 1.1;
         gl_FragColor = vec4(col, 1.0);
       }`
@@ -1256,10 +1256,45 @@ const noTurn = new THREE.Quaternion();
 const quarterTurn = new THREE.Quaternion().setFromAxisAngle(yAxis, Math.PI / 2);
 // Vehicles shrink away as they pass the camera; up close their HDR lights would bloom into a white blob.
 const nearFade = (p, near, far) => fadeScale.setScalar(Math.min(1, Math.max(0, (p.distanceTo(camera.position) - near) / (far - near))));
+// Card shots hold still, so a car heading for the lens would sit there as a glare blob: there they fade from farther out.
+let cardShot = false;
 // Street traffic fades out over a few units as it reaches the pedestrian plaza.
 const outsidePlaza = p => Math.min(1, Math.max(0, Math.max(Math.abs(p.x) - CORE.x, CORE.z + 2.5 - p.z, p.z - PLAZA_Z) / 6));
 let hoverIndex = -1;
 let frame = 0;
+
+// Everything in the city that moves with time (lights, signs, traffic, billboards, rain), as seen from the current camera.
+// The live loop calls it every frame; the GIF recorder calls it with its own frame times.
+function animateWorld(time) {
+  [skyMat, streetMat, towerMat, cityMat, beam.material, beacons.material, rain.material].forEach(mat => { mat.uniforms.uTime.value = time; });
+  gradePass.uniforms.uTime.value = time;
+  rain.material.uniforms.uCenter.value.copy(camera.position);
+  carData.forEach((c, i) => {
+    const a = c.phase + time * c.speed;
+    const x = Math.cos(a) * c.rx, z = Math.sin(a) * c.rz + c.cz;
+    const tx = -Math.sin(a) * c.rx * Math.sign(c.speed), tz = Math.cos(a) * c.rz * Math.sign(c.speed);
+    carQuat.setFromAxisAngle(yAxis, Math.atan2(-tz, tx));
+    carPos.set(x, c.y + Math.sin(time * 0.7 + i) * 0.6, z);
+    carMatrix.compose(carPos, carQuat, cardShot ? nearFade(carPos, 16, 36) : nearFade(carPos, 8, 18));
+    cars.setMatrixAt(i, carMatrix);
+  });
+  cars.instanceMatrix.needsUpdate = true;
+  trafficData.forEach((c, i) => {
+    const along = (((c.offset + time * c.speed) % 360) - 180) * c.dir;
+    if (c.alongZ) carPos.set(c.line, 0.45, along); else carPos.set(along, 0.45, c.line);
+    carMatrix.compose(carPos, c.alongZ ? noTurn : quarterTurn, (cardShot ? nearFade(carPos, 20, 55) : nearFade(carPos, 3, 9)).multiplyScalar(outsidePlaza(carPos)));
+    traffic.setMatrixAt(i, carMatrix);
+  });
+  traffic.instanceMatrix.needsUpdate = true;
+  lights.forEach(l => { l.rotation.z = Math.sin(time * 0.25 + l.userData.phase) * 0.45; l.rotation.x = Math.cos(time * 0.2 + l.userData.phase) * 0.3 - 0.1; });
+  holos.forEach(h => {
+    if (!h.userData.fixed) h.lookAt(camera.position.x, h.position.y, camera.position.z);
+    // Repo billboards stutter like failing neon tubes, twice every 2.5 s. Every cycle here divides the 5 s GIF loop.
+    const cycle = (time * 0.4 + h.userData.phase * 0.1) % 1;
+    const blink = h.userData.repo && !reduced && ((cycle > 0.85 && cycle < 0.885) || (cycle > 0.92 && cycle < 0.98)) ? 0.12 : 1;
+    h.material.opacity = (0.82 + Math.sin(time * 0.8 * Math.PI + h.userData.phase) * 0.12) * blink;
+  });
+}
 
 function animate() {
   requestAnimationFrame(animate);
@@ -1267,8 +1302,6 @@ function animate() {
   const dt = Math.min(0.05, rawDt);
   const time = clock.elapsedTime;
   frame++;
-  [skyMat, streetMat, towerMat, cityMat, beam.material, beacons.material, rain.material].forEach(mat => { mat.uniforms.uTime.value = time; });
-  gradePass.uniforms.uTime.value = time;
   state.glitch = Math.max(0, state.glitch - dt * 2.2);
   gradePass.uniforms.uGlitch.value = state.glitch;
   if (towerMat.uniforms.uRise.value < 1) towerMat.uniforms.uRise.value = Math.min(1, towerMat.uniforms.uRise.value + dt * 0.4);
@@ -1276,31 +1309,7 @@ function animate() {
   dim.value += ((state.dimTarget || 0) - dim.value) * Math.min(1, dt * 3);
   const bo = beam.material.uniforms.uOpacity;
   bo.value += ((state.beamTarget || 0) - bo.value) * Math.min(1, dt * 2.5);
-  rain.material.uniforms.uCenter.value.copy(camera.position);
-
-  carData.forEach((c, i) => {
-    const a = c.phase + time * c.speed;
-    const x = Math.cos(a) * c.rx, z = Math.sin(a) * c.rz + c.cz;
-    const tx = -Math.sin(a) * c.rx * Math.sign(c.speed), tz = Math.cos(a) * c.rz * Math.sign(c.speed);
-    carQuat.setFromAxisAngle(yAxis, Math.atan2(-tz, tx));
-    carPos.set(x, c.y + Math.sin(time * 0.7 + i) * 0.6, z);
-    carMatrix.compose(carPos, carQuat, nearFade(carPos, 8, 18));
-    cars.setMatrixAt(i, carMatrix);
-  });
-  cars.instanceMatrix.needsUpdate = true;
-  trafficData.forEach((c, i) => {
-    const along = (((c.offset + time * c.speed) % 360) - 180) * c.dir;
-    if (c.alongZ) carPos.set(c.line, 0.45, along); else carPos.set(along, 0.45, c.line);
-    carMatrix.compose(carPos, c.alongZ ? noTurn : quarterTurn, nearFade(carPos, 3, 9).multiplyScalar(outsidePlaza(carPos)));
-    traffic.setMatrixAt(i, carMatrix);
-  });
-  traffic.instanceMatrix.needsUpdate = true;
-  lights.forEach(l => { l.rotation.z = Math.sin(time * 0.25 + l.userData.phase) * 0.45; l.rotation.x = Math.cos(time * 0.2 + l.userData.phase) * 0.3 - 0.1; });
-  holos.forEach(h => {
-    if (!h.userData.fixed) h.lookAt(camera.position.x, h.position.y, camera.position.z);
-    const flick = Math.sin(time * 37 + h.userData.phase) > 0.97 ? 0.35 : 1;
-    h.material.opacity = (0.82 + Math.sin(time * 2 + h.userData.phase) * 0.12) * flick;
-  });
+  animateWorld(time);
 
   if (state.exploring) {
     controls.update();
@@ -1335,8 +1344,12 @@ function animate() {
     // Real time (not the clamped animation step), so slow devices stay in sync with the music.
     state.elapsed += Math.min(rawDt, 0.5) * 1000;
     if (state.elapsed >= CHAPTER_MS) {
-      if (state.index < CHAPTERS.length - 1) go(state.index + 1, { passed: true });
-      else setPlaying(false);
+      if (state.index < CHAPTERS.length - 1) {
+        // Keep the time past the mark, so the missions don't drift off the music's bar lines.
+        const carry = state.elapsed - CHAPTER_MS;
+        go(state.index + 1, { passed: true });
+        state.elapsed = Math.min(carry, CHAPTER_MS);
+      } else setPlaying(false);
     }
     updateProgress();
   }
@@ -1384,28 +1397,90 @@ function cutRect(x, px, py, w, h, c) {
   x.moveTo(px, py); x.lineTo(px + w - c, py); x.lineTo(px + w, py + c); x.lineTo(px + w, py + h); x.lineTo(px + c, py + h); x.lineTo(px, py + h - c); x.closePath();
 }
 
-async function drawCard() {
-  await Promise.allSettled([document.fonts.load('60px Anton'), document.fonts.load('700 20px Rajdhani'), document.fonts.load('20px "Share Tech Mono"')]);
-  const c = $('#card');
-  const x = c.getContext('2d');
-  x.fillStyle = '#05060a';
-  x.fillRect(0, 0, 1080, 1350);
-  if (webgl) {
-    composer.render();
-    const src = renderer.domElement;
-    const scale = Math.max(1080 / src.width, 860 / src.height);
-    const w = src.width * scale, h = src.height * scale;
-    x.drawImage(src, (1080 - w) / 2, (860 - h) / 2, w, h);
+// Every card angle shows the whole city; the first one is the entrance view across the wet plaza.
+const CARD_SHOTS = [
+  () => ({ pos: v3(0, 5, 150), target: v3(0, 3, -20) }),
+  () => ({ pos: v3(-98, 88, 116), target: v3(8, 0, -6) }),
+  () => ({ pos: v3(2, 178, 30), target: v3(0, 0, 0) }),
+  () => ({ pos: v3(0, 2.4, 200), target: v3(0, 22, 0) }),
+  () => { const p = towerAt(S.busiestIndex); return { pos: v3(p.x + 14, 3.5, districtCenter(monthAt(S.busiestIndex)).z + BLOCK / 2 + 1), target: v3(p.x, p.y * 0.6, p.z) }; },
+  () => ({ pos: v3(82, 3.4, 19), target: v3(-50, 9, 14) }),
+  () => ({ pos: v3(24, 34, -96), target: v3(0, 4, 40) }),
+  () => ({ pos: v3(-58, 20, -42), target: v3(24, 10, 24) }),
+  () => ({ pos: v3(104, 112, 124), target: v3(-4, 0, -8) })
+];
+const cardAngle = { index: 0, queue: [] };
+function nextCardAngle() {
+  if (!cardAngle.queue.length) {
+    cardAngle.queue = CARD_SHOTS.map((_, i) => i).filter(i => i !== cardAngle.index).sort(() => Math.random() - 0.5);
   }
-  const fade = x.createLinearGradient(0, 480, 0, 1350);
-  fade.addColorStop(0, 'rgba(5,6,10,0)');
-  fade.addColorStop(0.38, 'rgba(5,6,10,.9)');
-  fade.addColorStop(1, '#05060a');
-  x.fillStyle = fade;
-  x.fillRect(0, 480, 1080, 870);
+  cardAngle.index = cardAngle.queue.shift();
+}
 
+// Renders clean frames (no tour highlights, towers fully risen, no glitch) at exactly width × height from `shot`, then
+// restores the live view. `draw(render)` gets render(time?), which renders one frame into the WebGL canvas with the
+// city animated to `time` (default: now). All of this runs in one task, so the page never shows these frames.
+// `shiftX` moves the city's center right by that fraction of the width, leaving room for text on the left.
+function withShot(width, height, shot, draw, { shiftX = 0, grain = true } = {}) {
+  const u = towerMat.uniforms;
+  const saved = {
+    pos: camera.position.clone(), quat: camera.quaternion.clone(), aspect: camera.aspect, ratio: renderer.getPixelRatio(),
+    rise: u.uRise.value, dim: u.uDim.value, range: u.uRange.value.clone(), mark: u.uMark.value,
+    beam: beam.material.uniforms.uOpacity.value, glitch: gradePass.uniforms.uGlitch.value
+  };
+  u.uRise.value = 1; u.uDim.value = 0; u.uRange.value.set(-10, -10); u.uMark.value = 0;
+  beam.material.uniforms.uOpacity.value = 0;
+  gradePass.uniforms.uGlitch.value = 0;
+  gradePass.uniforms.uGrain.value = grain ? 1 : 0;
+  cardShot = true;
+  camera.position.copy(shot.pos);
+  const full = width * (1 + 2 * shiftX);
+  camera.aspect = full / height;
+  if (shiftX) camera.setViewOffset(full, height, 0, 0, width, height);
+  camera.updateProjectionMatrix();
+  camera.lookAt(shot.target);
+  holos.forEach(h => { if (!h.userData.fixed) h.lookAt(camera.position.x, h.position.y, camera.position.z); });
+  rain.material.uniforms.uCenter.value.copy(camera.position);
+  try {
+    renderer.setPixelRatio(1);
+    renderer.setSize(width, height, false);
+    composer.setPixelRatio(1);
+    composer.setSize(width, height);
+    gradePass.uniforms.uRes.value.set(width, height);
+    draw((time = clock.elapsedTime) => {
+      animateWorld(time);
+      composer.render();
+    });
+  } finally {
+    renderer.setPixelRatio(saved.ratio);
+    renderer.setSize(innerWidth, innerHeight);
+    composer.setPixelRatio(saved.ratio);
+    composer.setSize(innerWidth, innerHeight);
+    gradePass.uniforms.uRes.value.set(innerWidth, innerHeight);
+    camera.clearViewOffset();
+    camera.aspect = saved.aspect;
+    camera.updateProjectionMatrix();
+    camera.position.copy(saved.pos);
+    camera.quaternion.copy(saved.quat);
+    u.uRise.value = saved.rise; u.uDim.value = saved.dim; u.uRange.value.copy(saved.range); u.uMark.value = saved.mark;
+    beam.material.uniforms.uOpacity.value = saved.beam;
+    gradePass.uniforms.uGlitch.value = saved.glitch;
+    gradePass.uniforms.uGrain.value = 1;
+    cardShot = false;
+  }
+}
+
+function shootCity(target, dx, dy, width, height, shot, opts) {
+  withShot(width, height, shot, render => {
+    render();
+    target.drawImage(renderer.domElement, 0, 0, width, height, dx, dy, width, height);
+  }, opts);
+}
+
+function drawLogo(x, px, py, scale = 1) {
   x.save();
-  x.translate(56, 54);
+  x.translate(px, py);
+  x.scale(scale, scale);
   x.transform(1, 0, -0.18, 1, 0, 0);
   x.fillStyle = PALETTE.y;
   x.fillRect(0, 0, 300, 92);
@@ -1415,106 +1490,432 @@ async function drawCard() {
   x.font = '52px Anton';
   x.fillText('REWIND', 20, 82);
   x.restore();
-  x.textAlign = 'right';
-  x.font = '700 24px Rajdhani';
-  x.fillStyle = '#fff';
-  x.fillText(`COMMIT CITY // ${D.partialYear ? `${D.year} SO FAR` : D.year}`, 1024, 84);
-  x.fillStyle = PALETTE.g;
-  x.font = '40px Anton';
-  x.fillText(`◈ ${fmt(D.total)}`, 1024, 132);
-  x.textAlign = 'left';
+}
 
+// Shrinks the font until `text` fits in maxWidth.
+function fitText(x, text, px, py, maxWidth, size, family) {
+  let s = size;
+  do { x.font = `${family.startsWith('700') ? '700 ' : ''}${s}px ${family.replace(/^700 /, '')}`; s -= 2; } while (s > 10 && x.measureText(text).width > maxWidth);
+  x.fillText(text, px, py);
+}
+
+// "BUILT BY @AZUREKID", right-aligned at (right, baseline). Returns its width.
+const CREDIT = '@AZUREKID';
+function drawCredit(x, right, baseline, size) {
   x.save();
-  x.translate(540, 560);
-  x.rotate(-0.06);
+  x.textAlign = 'left';
+  x.font = `700 ${size}px Rajdhani`;
+  const by = 'BUILT BY ';
+  const wBy = x.measureText(by).width, wName = x.measureText(CREDIT).width;
+  x.fillStyle = '#8b9bb0';
+  x.fillText(by, right - wBy - wName, baseline);
+  x.fillStyle = PALETTE.y;
+  x.fillText(CREDIT, right - wName, baseline);
+  x.restore();
+  return wBy + wName;
+}
+
+function drawMissionStamp(x, cx, cy, size) {
+  x.save();
+  x.translate(cx, cy);
+  x.rotate(-0.05);
   x.textAlign = 'center';
-  x.font = '96px Anton';
-  x.lineWidth = 10;
+  x.font = `${size}px Anton`;
+  x.lineWidth = size / 8.8;
   x.strokeStyle = '#000';
   x.strokeText('MISSION PASSED', 0, 0);
   x.fillStyle = PALETTE.y;
   x.fillText('MISSION PASSED', 0, 0);
   x.restore();
+}
 
-  if (avatarImg.complete && avatarImg.naturalWidth) {
-    try {
-      x.save();
-      cutRect(x, 56, 700, 110, 110, 22);
-      x.clip();
-      x.drawImage(avatarImg, 56, 700, 110, 110);
-      x.restore();
-    } catch { /* avatar unavailable */ }
-  }
-  x.fillStyle = PALETTE.c;
-  x.font = '700 22px Rajdhani';
-  x.fillText(`CLASS: ${S.persona.cls.toUpperCase()}`, 190, 728);
-  x.fillStyle = '#fff';
-  x.font = '58px Anton';
-  x.fillText(`@${D.user.login.toUpperCase()}`, 188, 790);
-  x.fillStyle = PALETTE.y;
-  x.font = '700 26px Rajdhani';
-  x.fillText(S.persona.title.toUpperCase(), 190, 826);
+function drawAvatar(x, px, py, size) {
+  if (!avatarImg.complete || !avatarImg.naturalWidth) return;
+  try {
+    x.save();
+    cutRect(x, px, py, size, size, size / 4.8);
+    x.clip();
+    x.drawImage(avatarImg, px, py, size, size);
+  } catch { /* avatar unavailable */ } finally { x.restore(); }
+}
 
-  x.font = '170px Anton';
-  x.fillStyle = PALETTE.r;
-  x.fillText(fmt(D.total), 62, 1010);
-  x.fillStyle = PALETTE.c;
-  x.fillText(fmt(D.total), 50, 1010);
-  x.fillStyle = PALETTE.y;
-  x.fillText(fmt(D.total), 56, 1010);
-  x.fillStyle = '#cdd7e3';
-  x.font = '700 26px Rajdhani';
-  x.fillText(`CONTRIBUTIONS · ${D.activeDays} ACTIVE DAYS`, 60, 1050);
+const cardPeriod = () => (D.partialYear ? `${D.year} SO FAR` : String(D.year));
+const cardStats = () => [[num(D.counts.commits), 'COMMITS'], [num(D.counts.prs), 'PULL REQUESTS'], [`${S.humanPct}%`, 'HUMAN-WRITTEN'], [num(D.ai.agentPrs), 'AGENT PRS'], [String(S.extRepos), 'CREW JOBS'], [`${D.streak.longest}D`, 'RAMPAGE']];
+const cardFooter = () => `PUBLIC GITHUB ACTIVITY · ${location.host}${demo ? '' : cityPath(D.user.login, D.year)}`;
 
-  const stats = [[num(D.counts.commits), 'COMMITS'], [num(D.counts.prs), 'PULL REQUESTS'], [`${S.humanPct}%`, 'HUMAN-WRITTEN'], [num(D.ai.agentPrs), 'AGENT PRS'], [String(S.extRepos), 'CREW JOBS'], [`${D.streak.longest}D`, 'RAMPAGE']];
-  stats.forEach(([v, l], i) => {
-    const col = i % 3, row = Math.floor(i / 3);
-    const px = 56 + col * 330, py = 1084 + row * 104;
-    cutRect(x, px, py, 310, 88, 16);
-    x.fillStyle = 'rgba(255,255,255,.05)';
+function drawStatChips(x, left, top, cols, w, h, gapX, gapY, valueSize) {
+  cardStats().forEach(([v, l], i) => {
+    const px = left + (i % cols) * (w + gapX), py = top + Math.floor(i / cols) * (h + gapY);
+    cutRect(x, px, py, w, h, 14);
+    x.fillStyle = 'rgba(255,255,255,.06)';
     x.fill();
     x.fillStyle = i === 2 ? PALETTE.c : i === 3 ? PALETTE.y : '#fff';
-    x.fillRect(px, py, 4, 88);
-    x.font = '40px Anton';
-    x.fillText(v, px + 22, py + 50);
+    x.fillRect(px, py, 4, h);
+    x.font = `${valueSize}px Anton`;
+    x.fillText(v, px + 20, py + h * 0.57);
     x.fillStyle = '#8b9bb0';
-    x.font = '700 16px Rajdhani';
-    x.fillText(l, px + 22, py + 76);
+    x.font = '700 15px Rajdhani';
+    x.fillText(l, px + 20, py + h * 0.87);
   });
-  x.fillStyle = '#5c6a7d';
-  x.font = '16px "Share Tech Mono"';
-  x.fillText(`PUBLIC GITHUB ACTIVITY · ${location.host}${demo ? '' : cityPath(D.user.login, D.year)}`, 56, 1316);
 }
 
-async function openShare(trigger) {
+function drawBigNumber(x, px, py, size, maxWidth) {
+  x.font = `${size}px Anton`;
+  let s = size;
+  while (s > 40 && x.measureText(fmt(D.total)).width > maxWidth) { s -= 4; x.font = `${s}px Anton`; }
+  [[PALETTE.r, 6], [PALETTE.c, -6], [PALETTE.y, 0]].forEach(([color, off]) => { x.fillStyle = color; x.fillText(fmt(D.total), px + off, py); });
+}
+
+const loadCardFonts = () => Promise.allSettled([document.fonts.load('60px Anton'), document.fonts.load('700 20px Rajdhani'), document.fonts.load('20px "Share Tech Mono"')]);
+
+// The 1080 × 1350 portrait card: the city on top (reflections included), the player and the year's numbers below.
+function drawPortrait(x) {
+  const IMG = 840;
+  x.fillStyle = '#05060a';
+  x.fillRect(0, 0, 1080, 1350);
+  if (webgl) shootCity(x, 0, 0, 1080, IMG, CARD_SHOTS[cardAngle.index]());
+  const top = x.createLinearGradient(0, 0, 0, 220);
+  top.addColorStop(0, 'rgba(5,6,10,.75)');
+  top.addColorStop(1, 'rgba(5,6,10,0)');
+  x.fillStyle = top;
+  x.fillRect(0, 0, 1080, 220);
+  const fade = x.createLinearGradient(0, IMG - 160, 0, IMG);
+  fade.addColorStop(0, 'rgba(5,6,10,0)');
+  fade.addColorStop(1, '#05060a');
+  x.fillStyle = fade;
+  x.fillRect(0, IMG - 160, 1080, 160);
+
+  drawLogo(x, 56, 54);
+  x.textAlign = 'right';
+  x.font = '700 24px Rajdhani';
+  x.fillStyle = '#fff';
+  x.fillText(`COMMIT CITY // ${cardPeriod()}`, 1024, 84);
+  x.fillStyle = PALETTE.g;
+  x.font = '40px Anton';
+  x.fillText(`◈ ${fmt(D.total)}`, 1024, 132);
+  x.textAlign = 'left';
+  drawMissionStamp(x, 540, IMG - 18, 88);
+
+  const row = IMG + 36;
+  drawAvatar(x, 56, row, 96);
+  x.fillStyle = PALETTE.c;
+  x.font = '700 20px Rajdhani';
+  x.fillText(`CLASS: ${S.persona.cls.toUpperCase()}`, 176, row + 22);
+  x.fillStyle = '#fff';
+  fitText(x, `@${D.user.login.toUpperCase()}`, 174, row + 74, 850, 50, 'Anton');
+  x.fillStyle = PALETTE.y;
+  x.font = '700 24px Rajdhani';
+  x.fillText(S.persona.title.toUpperCase(), 176, row + 104);
+
+  const numY = row + 236;
+  drawBigNumber(x, 56, numY, 132, 960);
+  x.fillStyle = '#cdd7e3';
+  x.font = '700 24px Rajdhani';
+  x.fillText(`CONTRIBUTIONS · ${D.activeDays} ACTIVE DAYS`, 60, numY + 32);
+  drawStatChips(x, 56, numY + 50, 3, 310, 70, 20, 10, 34);
+
+  const credit = drawCredit(x, 1024, 1334, 20);
+  x.fillStyle = '#5c6a7d';
+  fitText(x, cardFooter(), 56, 1334, 1024 - 56 - credit - 28, 16, '"Share Tech Mono"');
+}
+
+// The landscape (16:9) layout: the city fills the frame, shifted right; the player and numbers sit on the left.
+// Drawn at 1600 × 900; the GIF draws the same overlay scaled down.
+const LANDSCAPE = { w: 1600, h: 900, shiftX: 0.13 };
+function drawLandscapeOverlay(x) {
+  const side = x.createLinearGradient(0, 0, 860, 0);
+  side.addColorStop(0, 'rgba(5,6,10,.94)');
+  side.addColorStop(0.55, 'rgba(5,6,10,.7)');
+  side.addColorStop(1, 'rgba(5,6,10,0)');
+  x.fillStyle = side;
+  x.fillRect(0, 0, 860, 900);
+  const top = x.createLinearGradient(0, 0, 0, 170);
+  top.addColorStop(0, 'rgba(5,6,10,.6)');
+  top.addColorStop(1, 'rgba(5,6,10,0)');
+  x.fillStyle = top;
+  x.fillRect(0, 0, 1600, 170);
+  const bottom = x.createLinearGradient(0, 780, 0, 900);
+  bottom.addColorStop(0, 'rgba(5,6,10,0)');
+  bottom.addColorStop(1, 'rgba(5,6,10,.75)');
+  x.fillStyle = bottom;
+  x.fillRect(0, 780, 1600, 120);
+
+  drawLogo(x, 56, 50, 0.8);
+  x.textAlign = 'left';
+  x.fillStyle = PALETTE.c;
+  x.font = '700 26px Rajdhani';
+  x.fillText(`COMMIT CITY // ${cardPeriod()}`, 60, 190);
+  drawMissionStamp(x, 1300, 132, 92);
+
+  const row = 224;
+  drawAvatar(x, 56, row, 112);
+  x.fillStyle = PALETTE.c;
+  x.font = '700 21px Rajdhani';
+  x.fillText(`CLASS: ${S.persona.cls.toUpperCase()}`, 194, row + 26);
+  x.fillStyle = '#fff';
+  fitText(x, `@${D.user.login.toUpperCase()}`, 192, row + 84, 580, 58, 'Anton');
+  x.fillStyle = PALETTE.y;
+  fitText(x, S.persona.title.toUpperCase(), 194, row + 114, 580, 25, '700 Rajdhani');
+
+  const numY = 552;
+  drawBigNumber(x, 56, numY, 172, 720);
+  x.fillStyle = '#cdd7e3';
+  x.font = '700 26px Rajdhani';
+  x.fillText(`CONTRIBUTIONS · ${D.activeDays} ACTIVE DAYS`, 60, numY + 38);
+  drawStatChips(x, 56, numY + 66, 3, 236, 70, 14, 12, 32);
+
+  drawCredit(x, 1544, 862, 26);
+  x.fillStyle = '#5c6a7d';
+  fitText(x, cardFooter(), 56, 862, 800, 18, '"Share Tech Mono"');
+}
+
+function drawLandscape(x) {
+  x.fillStyle = '#05060a';
+  x.fillRect(0, 0, LANDSCAPE.w, LANDSCAPE.h);
+  if (webgl) shootCity(x, 0, 0, LANDSCAPE.w, LANDSCAPE.h, CARD_SHOTS[cardAngle.index](), { shiftX: LANDSCAPE.shiftX });
+  drawLandscapeOverlay(x);
+}
+
+async function drawCard(format) {
+  await loadCardFonts();
+  const c = $('#card');
+  const portrait = format === 'portrait';
+  c.width = portrait ? 1080 : LANDSCAPE.w;
+  c.height = portrait ? 1350 : LANDSCAPE.h;
+  const x = c.getContext('2d');
+  if (portrait) drawPortrait(x); else drawLandscape(x);
+}
+
+// The 1200 × 630 link-preview image (Open Graph): the entrance view with the player's headline. The demo city renders
+// the site's default preview, with the pitch instead of a player.
+async function drawPreview(canvas) {
+  await loadCardFonts();
+  const x = canvas.getContext('2d');
+  x.fillStyle = '#05060a';
+  x.fillRect(0, 0, 1200, 630);
+  if (webgl) shootCity(x, 0, 0, 1200, 630, CARD_SHOTS[0](), { grain: false });
+  const fade = x.createLinearGradient(0, 330, 0, 630);
+  fade.addColorStop(0, 'rgba(5,6,10,0)');
+  fade.addColorStop(1, 'rgba(5,6,10,.92)');
+  x.fillStyle = fade;
+  x.fillRect(0, 330, 1200, 300);
+  const top = x.createLinearGradient(0, 0, 0, 150);
+  top.addColorStop(0, 'rgba(5,6,10,.6)');
+  top.addColorStop(1, 'rgba(5,6,10,0)');
+  x.fillStyle = top;
+  x.fillRect(0, 0, 1200, 150);
+  drawLogo(x, 44, 36, 0.8);
+  drawCredit(x, 1156, 72, 24);
+  x.fillStyle = '#fff';
+  const headline = demo ? 'YOUR GITHUB YEAR AS A NEON CITY' : `@${D.user.login.toUpperCase()}'S COMMIT CITY ${D.year}`;
+  fitText(x, headline, 48, 540, 1104, 64, 'Anton');
+  x.fillStyle = PALETTE.y;
+  const sub = demo ? 'EVERY TOWER IS A DAY OF COMMITS · BUILD YOURS IN SECONDS' : `${fmt(D.total)} CONTRIBUTIONS · ${D.activeDays} ACTIVE DAYS · ${D.streak.longest}-DAY STREAK`;
+  fitText(x, sub, 50, 588, 1100, 28, '700 Rajdhani');
+  return canvas;
+}
+
+// Signed-in owners store their city's link preview, so a shared link unfurls with this city instead of the default.
+async function uploadPreview() {
+  const canvas = await drawPreview(Object.assign(document.createElement('canvas'), { width: 1200, height: 630 }));
+  for (const quality of [0.86, 0.72, 0.58]) {
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+    if (!blob || blob.size > 600 * 1024) continue;
+    await fetch(`/api/card/${encodeURIComponent(D.user.login)}/${D.year}`, { method: 'PUT', body: blob, headers: { 'Content-Type': 'image/jpeg' } });
+    return;
+  }
+}
+
+// The animated card: five seconds of the city at night from a fixed camera, so only the lights, signs, billboards,
+// traffic and rain move. The blinking lights all repeat within 5 s, so the GIF loops without a jump.
+// Frames render here (WebGL) and stream to a worker that encodes the GIF.
+const GIF = { w: 960, h: 540, frames: 62, delay: 80, loop: 5 };
+async function recordGif(signal, onProgress) {
+  await loadCardFonts();
+  const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const overlay = canvas(GIF.w, GIF.h);
+  const ox = overlay.getContext('2d');
+  ox.scale(GIF.w / LANDSCAPE.w, GIF.h / LANDSCAPE.h);
+  drawLandscapeOverlay(ox);
+  const fx = canvas(GIF.w, GIF.h).getContext('2d', { willReadFrequently: true });
+  const shot = CARD_SHOTS[cardAngle.index]();
+  const t0 = clock.elapsedTime;
+  const worker = new Worker(new URL('./gif-worker.js', import.meta.url), { type: 'module' });
+  try {
+    const done = new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Recording cancelled', 'AbortError')), { once: true });
+      worker.onmessage = ({ data }) => {
+        if (data.error) reject(new Error(data.error));
+        else if (data.gif) resolve(new Blob([data.gif], { type: 'image/gif' }));
+        else onProgress(data.progress);
+      };
+      worker.onerror = e => { e.preventDefault(); reject(new Error('the GIF encoder could not load')); };
+    });
+    done.catch(() => {});
+    worker.postMessage({ type: 'start', width: GIF.w, height: GIF.h, delay: GIF.delay, total: GIF.frames });
+    let i = 0;
+    while (i < GIF.frames && !signal.aborted) {
+      // A few frames per task keeps the page responsive while recording.
+      const batch = [];
+      withShot(GIF.w, GIF.h, shot, render => {
+        for (; batch.length < 4 && i < GIF.frames; i++) {
+          render(t0 + (i * GIF.loop) / GIF.frames);
+          fx.drawImage(renderer.domElement, 0, 0, GIF.w, GIF.h, 0, 0, GIF.w, GIF.h);
+          fx.drawImage(overlay, 0, 0);
+          batch.push(fx.getImageData(0, 0, GIF.w, GIF.h).data.buffer);
+        }
+      }, { shiftX: LANDSCAPE.shiftX, grain: false });
+      worker.postMessage({ type: 'frames', frames: batch }, batch);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    worker.postMessage({ type: 'end' });
+    return await done;
+  } finally {
+    worker.terminate();
+  }
+}
+
+/* ---------- Share dialog ---------- */
+const SHARE_FORMATS = {
+  landscape: { file: 'landscape.png', type: 'image/png', button: 'Download PNG' },
+  gif: { file: 'animated.gif', type: 'image/gif', button: 'Download GIF' },
+  portrait: { file: 'portrait.png', type: 'image/png', button: 'Download PNG' }
+};
+const ME_KEY = 'rewind:me';
+const share = { format: 'landscape', gif: null, job: null, text: null };
+
+const shareUrl = () => (demo ? `${location.origin}/` : `${location.origin}${cityPath(D.user.login, D.year)}`);
+const shareFileName = () => `${D.user.login}-commit-city-${D.year}-${SHARE_FORMATS[share.format].file}`;
+function isMyCity() {
+  try { return !demo && sessionStorage.getItem(ME_KEY) === D.user.login.toLowerCase(); } catch { return false; }
+}
+
+const postTitle = () => (demo ? 'Commit City: your GitHub year as a neon city you can walk through' : `${isMyCity() ? 'My' : `${D.user.login}'s`} ${D.year} on GitHub, rebuilt as a neon city`);
+
+function defaultPostText() {
+  const tags = '#GitHubRewind #CommitCity #azurekid';
+  if (demo) return `Your GitHub year, rebuilt as a neon city you can walk through. Every tower is a day of commits. Build yours:\n${shareUrl()}\n\n${tags}`;
+  const stats = `${fmt(D.total)} contributions · ${D.activeDays} active days · ${D.streak.longest}-day streak`;
+  return `${postTitle()} 🌆\n${stats}.\n\nWalk the streets: ${shareUrl()}\n\n${tags}`;
+}
+
+// Sites that take a prefilled post. Facebook only takes the link; Reddit a link and a title.
+const SOCIAL = {
+  x: text => `https://x.com/intent/post?text=${encodeURIComponent(text)}`,
+  linkedin: text => `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(text)}`,
+  bluesky: text => `https://bsky.app/intent/compose?text=${encodeURIComponent(text)}`,
+  threads: text => `https://www.threads.net/intent/post?text=${encodeURIComponent(text)}`,
+  facebook: () => `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl())}`,
+  reddit: () => `https://www.reddit.com/submit?url=${encodeURIComponent(shareUrl())}&title=${encodeURIComponent(postTitle())}`,
+  whatsapp: text => `https://wa.me/?text=${encodeURIComponent(text)}`
+};
+function updateSocialLinks() {
+  const text = $('#share-text').value;
+  $$('[data-social]').forEach(a => { a.href = SOCIAL[a.dataset.social](text); });
+}
+
+const shareStatus = text => { $('#share-status').textContent = text; };
+const shareReady = ready => { $('#download-card').disabled = !ready; $('#native-share').disabled = !ready; };
+
+function showGif(blob) {
+  const img = $('#card-gif');
+  if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+  img.dataset.url = URL.createObjectURL(blob);
+  img.src = img.dataset.url;
+  img.hidden = false;
+  $('#card').hidden = true;
+}
+
+async function renderShare() {
+  share.job?.abort();
+  const job = share.job = new AbortController();
+  const format = share.format;
+  const body = $('#share .share-body');
+  body.dataset.format = format;
+  $('#download-card').textContent = SHARE_FORMATS[format].button;
+  $$('#share [name="card-format"]').forEach(r => { r.checked = r.value === format; });
+  const rec = $('#card-rec');
+  try {
+    if (format === 'gif' && share.gif?.angle === cardAngle.index) {
+      showGif(share.gif.blob);
+      shareReady(true);
+      shareStatus(`Animated GIF · ${(share.gif.blob.size / 1048576).toFixed(1)} MB`);
+      return;
+    }
+    $('#card-gif').hidden = true;
+    $('#card').hidden = false;
+    shareReady(false);
+    shareStatus('Rendering…');
+    await drawCard(format === 'portrait' ? 'portrait' : 'landscape');
+    if (job.signal.aborted) return;
+    if (format !== 'gif') { shareReady(true); shareStatus(''); return; }
+    if (!webgl) throw new Error('animation needs WebGL');
+    rec.hidden = false;
+    const progress = p => { rec.lastChild.textContent = ` ${Math.round(p * 100)}%`; shareStatus(`Recording ${GIF.frames} frames…`); };
+    progress(0);
+    const blob = await recordGif(job.signal, progress);
+    share.gif = { blob, angle: cardAngle.index };
+    showGif(blob);
+    shareReady(true);
+    shareStatus(`Animated GIF · ${(blob.size / 1048576).toFixed(1)} MB`);
+  } catch (e) {
+    if (!job.signal.aborted) shareStatus(`Could not render: ${e.message}`);
+  } finally {
+    if (share.job === job) rec.hidden = true;
+  }
+}
+
+function openShare(trigger) {
   state.returnFocus = trigger || document.activeElement;
   setPlaying(false);
-  $('#share-status').textContent = 'Rendering…';
+  cardAngle.index = 0;
+  cardAngle.queue = [];
+  if (share.text === null) share.text = $('#share-text').value = defaultPostText();
+  updateSocialLinks();
   $('#share').showModal();
   $('#share-close').focus();
+  renderShare();
+}
+
+async function shareBlob() {
+  if (share.format === 'gif') return share.gif?.blob ?? null;
+  return new Promise(resolve => $('#card').toBlob(resolve, 'image/png'));
+}
+
+async function downloadCard() {
   try {
-    await drawCard();
-    $('#share-status').textContent = '';
-  } catch (e) {
-    $('#share-status').textContent = `Could not render: ${e.message}`;
+    const blob = await shareBlob();
+    if (!blob) { shareStatus('Export failed. Try again.'); return; }
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: shareFileName() });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    shareStatus('Saved. Check your downloads, then attach it to your post.');
+  } catch {
+    shareStatus('Export blocked by image security. Try a new angle.');
   }
 }
 
-function downloadCard() {
+// The system share sheet (mostly phones): sends the image file and the post text straight to an app.
+const canShareFiles = () => {
+  try { return Boolean(navigator.canShare?.({ files: [new File([''], 'card.png', { type: 'image/png' })] })); } catch { return false; }
+};
+async function nativeShare() {
   try {
-    $('#card').toBlob(blob => {
-      if (!blob) { $('#share-status').textContent = 'Export failed. Try again.'; return; }
-      const url = URL.createObjectURL(blob);
-      const a = Object.assign(document.createElement('a'), { href: url, download: `${D.user.login}-commit-city-${D.year}.png` });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
-      $('#share-status').textContent = 'Saved. Check your downloads.';
-    }, 'image/png');
-  } catch {
-    $('#share-status').textContent = 'Export blocked by image security. Try re-shooting.';
+    const blob = await shareBlob();
+    if (!blob) return;
+    const file = new File([blob], shareFileName(), { type: SHARE_FORMATS[share.format].type });
+    await navigator.share({ files: [file], text: $('#share-text').value, title: 'Commit City' });
+  } catch (e) {
+    if (e.name !== 'AbortError') shareStatus(`Could not share: ${e.message}`);
   }
+}
+
+async function copyToClipboard(text, done) {
+  try { await navigator.clipboard.writeText(text); shareStatus(done); }
+  catch { shareStatus(text); }
 }
 
 /* ---------- Soundtrack ---------- */
@@ -1538,6 +1939,8 @@ async function setMusic(on, { fromButton = false } = {}) {
   showMusic(on);
   if (!on) { music.stop(); return; }
   await music.start({ fromButton }).catch(() => false);
+  // Started (or unmuted) mid-tour: go straight to the current mission's bars, not the lobby loop.
+  if (music.running && state.playing) cueTour();
   if (musicWanted()) showMusic(true);
 }
 
@@ -1552,10 +1955,13 @@ function armMusic() {
 
 // Starting the tour moves the music into the tour arrangement on the next bar line, and the mission clock waits for that
 // downbeat, so every mission change lands on the beat.
+function cueTour() {
+  state.elapsed = -music.cue(Math.max(0, state.index - 1) * MISSION_BARS) * 1000;
+}
 function syncTourMusic() {
   if (!musicWanted()) return;
-  state.elapsed = -music.cue(Math.max(0, state.index - 1) * MISSION_BARS) * 1000;
-  if (!music.running) setMusic(true);
+  if (music.running) cueTour();
+  else setMusic(true);
 }
 
 /* ---------- Player dialog, phone layout ---------- */
@@ -1674,15 +2080,15 @@ async function main() {
   $('#explore-close').addEventListener('click', () => setExplore(false));
   $('#open-share').addEventListener('click', e => openShare(e.currentTarget));
   $('#share-close').addEventListener('click', () => $('#share').close());
-  $('#share').addEventListener('close', () => state.returnFocus?.focus?.());
+  $('#share').addEventListener('close', () => { share.job?.abort(); state.returnFocus?.focus?.(); });
+  $$('#share [name="card-format"]').forEach(radio => radio.addEventListener('change', () => { share.format = radio.value; renderShare(); }));
   $('#download-card').addEventListener('click', downloadCard);
-  $('#copy-link').hidden = demo;
-  $('#copy-link').addEventListener('click', async () => {
-    const url = `${location.origin}${cityPath(D.user.login, D.year)}`;
-    try { await navigator.clipboard.writeText(url); $('#share-status').textContent = 'Link copied.'; }
-    catch { $('#share-status').textContent = url; }
-  });
-  $('#rerender-card').addEventListener('click', async () => { $('#share-status').textContent = 'Rendering…'; await drawCard(); $('#share-status').textContent = 'Updated.'; });
+  $('#native-share').hidden = !canShareFiles();
+  $('#native-share').addEventListener('click', nativeShare);
+  $('#rerender-card').addEventListener('click', () => { nextCardAngle(); renderShare(); });
+  $('#share-text').addEventListener('input', () => { share.text = $('#share-text').value; updateSocialLinks(); });
+  $('#copy-text').addEventListener('click', () => copyToClipboard($('#share-text').value, 'Post text copied.'));
+  $('#copy-link').addEventListener('click', () => copyToClipboard(shareUrl(), 'Link copied.'));
   addEventListener('pointermove', onPointerMove);
   addEventListener('keydown', e => {
     if ($('#share').open || $('#player').open || e.target.closest('input, textarea, select')) return;
@@ -1706,7 +2112,11 @@ async function main() {
   }
   setLoader('Uplink stable.', 100, 'ENTERING CITY');
   const notice = params.get('deleted') ? 'deleted' : params.get('error');
-  if (params.get('claimed')) toast('Your city is live and verified. Share the link or save your card.', 'ok');
+  if (params.get('claimed')) {
+    toast('Your city is live and verified. Share the link or save your card.', 'ok');
+    try { sessionStorage.setItem(ME_KEY, D.user.login.toLowerCase()); } catch { /* storage unavailable */ }
+    if (webgl && !demo) setTimeout(() => uploadPreview().catch(() => {}), 2500);
+  }
   else if (NOTICES[notice]) toast(NOTICES[notice], notice === 'deleted' ? 'ok' : 'warn');
   if (params.has('claimed') || params.has('deleted') || params.has('error')) history.replaceState(null, '', location.pathname);
   setTimeout(() => $('#loader').classList.add('done'), 450);
