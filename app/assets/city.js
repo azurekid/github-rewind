@@ -1796,7 +1796,7 @@ const cardFile = blob => new File([blob], shareFileName(), { type: blob.type });
 // The post that goes with the card. Not shown: the social buttons fill it in (or copy it) for the user.
 // The numbers are already in the card, so the text only invites people to build their own city.
 const postTitle = () => 'Commit City: your GitHub year, rebuilt as a neon cyberpunk skyline';
-const postText = () => `🌆 Your GitHub year, rebuilt as a neon cyberpunk skyline.\n\nEvery day you code raises a tower in Commit City. Build yours, walk its rain-soaked streets and show it off with #CommitCity 👉 ${SITE_URL}\n\n#GitHubRewind #azurekid`;
+const postText = () => `🌆 Your GitHub year, rebuilt as a neon cyberpunk skyline.\n\nEvery day you code raises a tower in Commit City. Build yours, walk its rain-soaked streets, download the GIF and show it off with #CommitCity 👉 ${SITE_URL}\n\n#GitHubRewind #azurekid @GitHub @rogierdijkman`;
 
 // Sites that take a prefilled post. Facebook only takes the link; Reddit a link and a title.
 const SOCIAL = {
