@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getConfig } from '../src/lib/config.js';
 import { MemoryStore } from '../src/lib/store.js';
+import { BuildTracker } from '../src/lib/builds.js';
 import { signState, verifyState, STATE_COOKIE } from '../src/lib/oauth.js';
 import { authLogin, authCallback } from '../src/handlers/auth.js';
-import { OPT_OUT_KEY } from '../src/handlers/rewind.js';
+import { getRewind, OPT_OUT_KEY } from '../src/handlers/rewind.js';
 
 const NOW = new Date('2026-06-01T12:00:00Z');
 const SECRET = 'test-secret';
@@ -22,6 +23,7 @@ function makeDeps() {
   const deps = {
     cfg: getConfig({ GITHUB_CLIENT_ID: 'cid', GITHUB_CLIENT_SECRET: 'csecret', SESSION_SECRET: SECRET, PUBLIC_BASE_URL: 'https://rewind.example' }),
     store: new MemoryStore(),
+    builds: new BuildTracker(),
     now: () => NOW,
     exchangeCode: async code => (code === 'good' ? 'user-token' : Promise.reject(Object.assign(new Error('bad'), { code: 'auth' }))),
     viewerLogin: async () => 'OctoCat',
@@ -62,10 +64,39 @@ test('callback builds a claimed snapshot with the user token and revokes it', as
   const { state, nonce } = await startLogin(deps, 'year=2025');
   const res = await callback(deps, { state, cookie: `${STATE_COOKIE}=${nonce}` });
   assert.equal(res.headers.Location, '/u/OctoCat/2025?claimed=1');
+  await deps.builds.get('octocat', 2025);
   assert.equal(calls.builds[0].token, 'user-token');
   assert.ok(calls.builds[0].opts.claimed);
   assert.deepEqual(calls.revoked, ['user-token']);
   assert.ok(await deps.store.getSnapshot('octocat', 2025));
+});
+
+test('callback redirects before the build finishes and /api/rewind waits for it', async () => {
+  const { deps, calls } = makeDeps();
+  let finish;
+  deps.build = (token, login, year, opts) => new Promise(resolve => { finish = () => resolve({ data: { user: { login }, year, claimed: opts.claimed } }); });
+  const { state, nonce } = await startLogin(deps, 'year=2025');
+  const res = await callback(deps, { state, cookie: `${STATE_COOKIE}=${nonce}` });
+  assert.equal(res.headers.Location, '/u/OctoCat/2025?claimed=1');
+  assert.deepEqual(calls.revoked, []);
+
+  const pending = getRewind({ params: { login: 'octocat', year: '2025' }, headers: new Headers() }, {}, deps);
+  finish();
+  const city = await pending;
+  assert.equal(city.status, 200);
+  assert.ok(city.jsonBody.claimed);
+  assert.deepEqual(calls.revoked, ['user-token']);
+});
+
+test('a failed sign-in build is reported to the city page', async () => {
+  const { deps, calls } = makeDeps();
+  deps.build = async () => { throw new Error('GitHub timed out'); };
+  const { state, nonce } = await startLogin(deps, 'year=2025');
+  await callback(deps, { state, cookie: `${STATE_COOKIE}=${nonce}` });
+  const city = await getRewind({ params: { login: 'octocat', year: '2025' }, headers: new Headers() }, {}, deps);
+  assert.equal(city.status, 500);
+  assert.equal(city.jsonBody.error, 'build');
+  assert.deepEqual(calls.revoked, ['user-token']);
 });
 
 test('callback rejects a missing or mismatched state cookie (CSRF)', async () => {
@@ -87,11 +118,30 @@ test('delete action removes snapshots and records an opt-out', async () => {
   assert.deepEqual(calls.revoked, ['user-token']);
 });
 
+test('removing a city waits for a running sign-in build, so the city stays removed', async () => {
+  const { deps } = makeDeps();
+  let finish;
+  deps.build = (token, login, year, opts) => new Promise(resolve => { finish = () => resolve({ data: { user: { login }, year, claimed: opts.claimed } }); });
+  const signIn = await startLogin(deps, 'year=2025');
+  await callback(deps, { state: signIn.state, cookie: `${STATE_COOKIE}=${signIn.nonce}` });
+
+  const remove = await startLogin(deps, 'action=delete');
+  const deleting = callback(deps, { state: remove.state, cookie: `${STATE_COOKIE}=${remove.nonce}` });
+  await new Promise(resolve => setTimeout(resolve, 10)); // the delete gets ahead of the still-running build
+  finish();
+  assert.equal((await deleting).headers.Location, '/?deleted=1');
+  assert.equal(await deps.store.getSnapshot('octocat', 2025), null);
+  assert.ok(await deps.store.getSnapshot('octocat', OPT_OUT_KEY));
+  const city = await getRewind({ params: { login: 'octocat', year: '2025' }, headers: new Headers() }, {}, deps);
+  assert.equal(city.status, 410);
+});
+
 test('signing in again clears a previous opt-out', async () => {
   const { deps } = makeDeps();
   await deps.store.putSnapshot('octocat', OPT_OUT_KEY, { optedOutAt: 'x' });
   const { state, nonce } = await startLogin(deps);
   await callback(deps, { state, cookie: `${STATE_COOKIE}=${nonce}` });
+  await deps.builds.get('octocat', NOW.getUTCFullYear());
   assert.equal(await deps.store.getSnapshot('octocat', OPT_OUT_KEY), null);
 });
 

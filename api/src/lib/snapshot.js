@@ -1,6 +1,6 @@
 import { graphql, GitHubError } from './github.js';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 const COMMIT_SAMPLE_REPOS = 10;
 const AI_PATTERNS = {
   copilot: /co-authored-by:[^\n]*copilot|copilot-swe-agent|generated (?:by|with) (?:github )?copilot/i,
@@ -15,17 +15,31 @@ query Rewind($login: String!, $from: DateTime!, $to: DateTime!, $qMerged: String
   user(login: $login) {
     id login name avatarUrl bio createdAt url
     followers { totalCount }
+    following { totalCount }
+    organizations(first: 8) { totalCount nodes { login avatarUrl } }
+    sponsors { totalCount }
+    gists(privacy: PUBLIC) { totalCount }
+    starredRepositories { totalCount }
+    repositoryDiscussionComments(onlyAnswers: true) { totalCount }
     repositories(ownerAffiliations: OWNER, privacy: PUBLIC, first: 100, orderBy: { field: STARGAZERS, direction: DESC }) {
       totalCount
-      nodes { stargazerCount forkCount }
+      nodes { name stargazerCount forkCount }
     }
     contributionsCollection(from: $from, to: $to) {
       totalCommitContributions
       totalIssueContributions
       totalPullRequestContributions
       totalPullRequestReviewContributions
+      totalRepositoryContributions
       restrictedContributionsCount
       contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } }
+      repositoryContributions(first: 25) {
+        nodes { isRestricted occurredAt repository { name isPrivate stargazerCount primaryLanguage { name } } }
+      }
+      popularPullRequestContribution {
+        isRestricted
+        pullRequest { title number url comments { totalCount } repository { nameWithOwner isPrivate } }
+      }
       commitContributionsByRepository(maxRepositories: 25) {
         contributions { totalCount }
         repository { nameWithOwner name isPrivate owner { login } primaryLanguage { name } }
@@ -43,12 +57,13 @@ query Rewind($login: String!, $from: DateTime!, $to: DateTime!, $qMerged: String
   extMerged: search(query: $qExtMerged, type: ISSUE, first: 1) { issueCount }
 }`;
 
-export function commitHistoryQuery(repos) {
+export function commitHistoryQuery(repos, { stats = false } = {}) {
+  const fields = stats ? 'message authoredDate additions deletions' : 'message authoredDate';
   const parts = repos.map((r, i) => {
     const [owner, name] = r.nameWithOwner.split('/');
     return `r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
       defaultBranchRef { target { ... on Commit {
-        history(first: ${r.take}, author: { id: $userId }, since: $since, until: $until) { nodes { message authoredDate } }
+        history(first: ${r.take}, author: { id: $userId }, since: $since, until: $until) { nodes { ${fields} } }
       } } }
     }`;
   });
@@ -85,7 +100,12 @@ export async function fetchRaw(token, login, year, { now = new Date(), fetchImpl
   let commits = [];
   if (repos.length) {
     try {
-      const q2 = await graphql(token, commitHistoryQuery(repos), { userId: q1.user.id, since: from, until: to }, { fetchImpl });
+      const vars = { userId: q1.user.id, since: from, until: to };
+      // Diff stats (lines added/deleted) can make GitHub time out on very large histories; retry without them.
+      const q2 = await graphql(token, commitHistoryQuery(repos, { stats: true }), vars, { fetchImpl }).catch(error => {
+        if (error.code === 'rate') throw error;
+        return graphql(token, commitHistoryQuery(repos), vars, { fetchImpl });
+      });
       commits = repos.flatMap((r, i) => (q2?.[`r${i}`]?.defaultBranchRef?.target?.history?.nodes || []).map(n => ({ ...n, repo: r.nameWithOwner })));
     } catch (error) {
       if (error.code === 'rate') throw error;
@@ -153,6 +173,8 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
   const weekdays = Array(7).fill(0);
   const messages = new Map();
   const ai = { copilot: 0, claude: 0, other: 0, any: 0 };
+  const lines = { additions: 0, deletions: 0, commits: 0 };
+  let lastCall = null;
   for (const c of commits) {
     // authoredDate keeps the author's UTC offset, so this is local wall-clock time.
     hours[Number(c.authoredDate.slice(11, 13))]++;
@@ -162,6 +184,10 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
     let matched = false;
     for (const [name, re] of Object.entries(AI_PATTERNS)) if (re.test(c.message)) { ai[name]++; matched = true; }
     if (matched) ai.any++;
+    if (typeof c.additions === 'number') { lines.additions += c.additions; lines.deletions += c.deletions || 0; lines.commits++; }
+    // "Last call": the latest wall-clock commit between midnight and 05:00.
+    const minute = Number(c.authoredDate.slice(11, 13)) * 60 + Number(c.authoredDate.slice(14, 16));
+    if (minute < 300 && (!lastCall || minute > lastCall.minute)) lastCall = { minute, date: c.authoredDate.slice(0, 10), time: c.authoredDate.slice(11, 16), repo: c.repo };
   }
 
   const external = new Map();
@@ -175,6 +201,11 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
   const agentPrs = q1.agent?.issueCount ?? 0;
   const agentPrsMerged = q1.agentMerged?.issueCount ?? 0;
   const repoNodes = u.repositories.nodes || [];
+  const founded = (cc.repositoryContributions?.nodes || [])
+    .filter(n => !n.isRestricted && n.repository && !n.repository.isPrivate)
+    .map(n => ({ name: n.repository.name, date: n.occurredAt.slice(0, 10), stars: n.repository.stargazerCount, language: n.repository.primaryLanguage?.name || null }));
+  const popular = cc.popularPullRequestContribution;
+  const popularPr = popular && !popular.isRestricted && popular.pullRequest && !popular.pullRequest.repository.isPrivate ? popular.pullRequest : null;
 
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -190,9 +221,15 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       avatar_url: u.avatarUrl,
       bio: u.bio,
       followers: u.followers.totalCount,
+      following: u.following?.totalCount ?? 0,
       public_repos: u.repositories.totalCount,
       created_at: u.createdAt,
-      html_url: u.url
+      html_url: u.url,
+      organizations: (u.organizations?.nodes || []).map(o => ({ login: o.login, avatar_url: o.avatarUrl })),
+      orgCount: u.organizations?.totalCount ?? 0,
+      sponsors: u.sponsors?.totalCount ?? 0,
+      gists: u.gists?.totalCount ?? 0,
+      starred: u.starredRepositories?.totalCount ?? 0
     },
     calendar,
     total: cc.contributionCalendar.totalContributions,
@@ -212,8 +249,13 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       hours,
       weekdays,
       topMessages: sortDesc(messages).slice(0, 6),
-      topRepos: commitRepos.slice(0, 6).map(c => [c.repository.nameWithOwner, c.contributions.totalCount])
+      topRepos: commitRepos.slice(0, 6).map(c => [c.repository.nameWithOwner, c.contributions.totalCount]),
+      lines: lines.commits ? lines : null,
+      lastCall: lastCall && { date: lastCall.date, time: lastCall.time, repo: lastCall.repo }
     },
+    founded: { count: cc.totalRepositoryContributions ?? founded.length, repos: founded },
+    landmark: repoNodes[0]?.stargazerCount ? { name: repoNodes[0].name, stars: repoNodes[0].stargazerCount, forks: repoNodes[0].forkCount } : null,
+    popularPr: popularPr && { title: popularPr.title.slice(0, 140), repo: popularPr.repository.nameWithOwner, number: popularPr.number, url: popularPr.url, comments: popularPr.comments.totalCount },
     languages: sortDesc(languages).slice(0, 6),
     ai: { sampled: commits.length, copilotCommits: ai.copilot, claudeCommits: ai.claude, otherCommits: ai.other, anyCommits: ai.any, agentPrs, agentPrsMerged },
     oss: {
@@ -223,7 +265,8 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       externalCommits,
       topExternal: sortDesc(external).slice(0, 6),
       starsOwned: repoNodes.reduce((a, r) => a + r.stargazerCount, 0),
-      forksOwned: repoNodes.reduce((a, r) => a + r.forkCount, 0)
+      forksOwned: repoNodes.reduce((a, r) => a + r.forkCount, 0),
+      answers: u.repositoryDiscussionComments?.totalCount ?? 0
     }
   };
 }

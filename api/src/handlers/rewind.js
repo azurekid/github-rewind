@@ -33,6 +33,17 @@ export async function getRewind(req, ctx, deps = defaultDeps()) {
     return json(400, { error: 'bad-request', message: 'Use /api/rewind/<github-handle>/<year>.' });
   }
 
+  // A signed-in user's build may still be running after the OAuth callback redirected here.
+  const claimed = deps.builds?.get(login, year);
+  if (claimed) {
+    try {
+      return serve(await claimed);
+    } catch (error) {
+      const known = error instanceof GitHubError;
+      return json(known ? error.status : 500, { error: known ? error.code : 'build', message: known ? error.message : 'Signed in, but building your city failed. Please try again in a minute.' });
+    }
+  }
+
   const existing = await store.getSnapshot(login, year);
   if (existing && isFresh(existing, now, cfg)) return serve(existing);
   const refuse = (status, body) => (existing ? serve(existing, { stale: true }) : json(status, body));

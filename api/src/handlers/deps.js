@@ -1,6 +1,7 @@
 import { getConfig } from '../lib/config.js';
 import { createStore } from '../lib/store.js';
 import { buildRewind } from '../lib/snapshot.js';
+import { BuildTracker } from '../lib/builds.js';
 import { graphql, getServerToken, exchangeCode, revokeToken } from '../lib/github.js';
 import { verifyTurnstile } from '../lib/turnstile.js';
 
@@ -14,6 +15,7 @@ export function defaultDeps() {
     store: createStore(cfg),
     now: () => new Date(),
     build: buildRewind,
+    builds: new BuildTracker(),
     getServerToken: () => getServerToken(cfg),
     verifyTurnstile,
     exchangeCode: (code, redirectUri) => exchangeCode(cfg, code, redirectUri),

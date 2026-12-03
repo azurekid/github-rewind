@@ -1,12 +1,12 @@
 # GitHub Rewind: Commit City
 
-A year-in-review for developers, rendered as a 3D cyberpunk city. Every day you contributed becomes a skyscraper; the busier the day, the taller the tower. Ten cinematic "missions" walk through your year: peak day, coding rhythm, languages, human vs AI commits, open-source work, streaks, and a developer class. Ends with a shareable PNG card and a link like `/u/<handle>/<year>`.
+A year-in-review for developers, rendered as a 3D cyberpunk city. Every day you contributed becomes a skyscraper, and every month is a district (a city block laid out like a calendar page); the busier the day, the taller the tower. Cinematic "missions" fly and drive through the streets to walk through your year: peak day, coding rhythm, languages, human vs AI commits, open-source work, repos you founded, your most talked-about PR, streaks, and a developer class. An original cyberpunk techno soundtrack, synthesized live in the browser, plays along. Ends with a shareable PNG card and a link like `/u/<handle>/<year>`.
 
 ## Architecture
 
 ```
 Browser (app/)  ──►  Azure App Service (Linux, Node)   https://github-rewind.azurewebsites.net
-                     ├─ static site: index.html, assets/city.{js,css}  (Three.js, WebGL)
+                     ├─ static site: index.html, assets/city.{js,css}  (Three.js, WebGL), assets/music.js (Web Audio)
                      └─ API (api/server.js)
                          ├─ GET /api/rewind/{login}/{year}   cached snapshot, or build one
                          ├─ GET /api/auth/login | callback   "Sign in with GitHub" (GitHub App)
@@ -16,6 +16,8 @@ Browser (app/)  ──►  Azure App Service (Linux, Node)   https://github-rewi
                                └─► Azure Storage        blobs: snapshots/<login>/<year>.json
                                                         table: ratelimits
 ```
+
+After "Sign in with GitHub", the callback only exchanges the code and redirects to the city page straight away. The snapshot is built in the background, and the city page's `/api/rewind` request waits for it while the loader shows progress.
 
 **How it avoids GitHub rate limits**
 
@@ -31,7 +33,7 @@ Anonymous builds are additionally protected by a per-IP limit (hashed IPs), a gl
 
 | Path | Contents |
 | --- | --- |
-| `app/` | Static site and demo snapshot |
+| `app/` | Static site (`assets/city.js` scene and missions, `assets/music.js` soundtrack) and demo snapshot |
 | `api/` | Node server (`server.js`: static files, SPA rewrites, CSP, `/api/*` routing), handlers, GraphQL snapshot builder, storage, tests |
 | `infra/main.bicep` | App Service plan + web app (Linux, Node 22) + Storage account, wired via app settings |
 | `.github/workflows/deploy.yml` | Runs API tests; on `main`, packages `api/` + `app/` and deploys to App Service |
@@ -119,12 +121,21 @@ npm test
 - **Remove my city** (`/api/auth/login?action=delete`) deletes all stored snapshots for the signed-in user and blocks anonymous rebuilds until they sign in again.
 - Client IPs are only stored as salted hashes in hourly rate-limit counters.
 
+## In the city
+
+- **Layout:** each month is one district, a block on the city's 30-unit road grid, with January–April nearest the plaza. Inside a district, weeks are columns and weekdays are rows, with the weekend across a narrow street. A rain-soaked pedestrian plaza in front of the city mirrors the skyline and the neon repo billboards; the starter screen looks across it. The tour mixes street-level drives, drone shots and a top-down map.
+- **Soundtrack:** `app/assets/music.js` synthesizes original cyberpunk techno with the Web Audio API (distorted kick, rolling bass, acid line, metallic hats, laser zaps), so there are no audio files to host or license. Music is on by default: browsers only allow sound after a user gesture, so the music button pulses until the first click, tap or key press, then a lobby loop plays. Starting the tour cues the tour arrangement on the next bar line. At 130 BPM each mission is exactly 3 bars (about 5.5 s), so mission changes land on the downbeat. Toggle with the music button or **M**; muting is remembered, and the music pauses in background tabs.
+- **Screens:** CSS sizes are in `rem`. The root size stays 16px up to 1920×1080 and grows with the viewport beyond that (2× on 4K). On phones, mission intel is shown by default (hide it with **Intel**), and in landscape the sign-in form uses a single row.
+
 ## What the numbers mean
 
 - **Contributions, commits, PRs, reviews, issues** come from GitHub's contribution graph (`contributionsCollection`), the same data as your profile.
 - **Coding hours, commit messages and AI signals** come from up to 1,000 of your commits on the default branch of your 10 most-contributed public repositories, using each commit's local time.
 - **AI share** is a lower bound: Git only shows AI when it leaves a trace (`Co-authored-by` trailers or Copilot coding-agent pull requests). Inline completions are invisible.
 - **Open source** counts public repositories not owned by your personal account, which includes organization repositories.
-- **Stars and forks** are summed over your 100 most-starred public repositories.
+- **Stars and forks** are summed over your 100 most-starred public repositories. Your **landmark** is the most-starred of them.
+- **Repos founded** counts repositories you created during the year; only public ones are named. **Lines added and removed** are summed over the sampled commits.
+- **Most talked-about PR** is GitHub's `popularPullRequestContribution` for the year (public repositories only). **Crews** are your public organization memberships; **answers accepted** counts discussion comments marked as the answer.
+- **Last call** is your latest commit between midnight and 05:00 local time in the sample.
 
 Unofficial. Not affiliated with GitHub.

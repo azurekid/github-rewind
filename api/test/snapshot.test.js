@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, yearRange } from '../src/lib/snapshot.js';
+import { buildSnapshot, yearRange, fetchRaw } from '../src/lib/snapshot.js';
 
 export function sampleQ1() {
   const repo = (nameWithOwner, count, { lang = null, isPrivate = false } = {}) => ({
@@ -13,9 +13,20 @@ export function sampleQ1() {
     user: {
       id: 'U_1', login: 'OctoCat', name: 'Octo Cat', avatarUrl: 'https://avatars.githubusercontent.com/u/1', bio: 'hi', createdAt: '2011-01-25T18:44:36Z', url: 'https://github.com/OctoCat',
       followers: { totalCount: 42 },
-      repositories: { totalCount: 8, nodes: [{ stargazerCount: 100, forkCount: 7 }, { stargazerCount: 5, forkCount: 1 }] },
+      following: { totalCount: 7 },
+      organizations: { totalCount: 1, nodes: [{ login: 'acme', avatarUrl: 'https://avatars.githubusercontent.com/u/9' }] },
+      sponsors: { totalCount: 2 }, gists: { totalCount: 5 }, starredRepositories: { totalCount: 300 }, repositoryDiscussionComments: { totalCount: 4 },
+      repositories: { totalCount: 8, nodes: [{ name: 'city', stargazerCount: 100, forkCount: 7 }, { name: 'tiny', stargazerCount: 5, forkCount: 1 }] },
       contributionsCollection: {
-        totalCommitContributions: 30, totalIssueContributions: 2, totalPullRequestContributions: 10, totalPullRequestReviewContributions: 4, restrictedContributionsCount: 3,
+        totalCommitContributions: 30, totalIssueContributions: 2, totalPullRequestContributions: 10, totalPullRequestReviewContributions: 4, totalRepositoryContributions: 3, restrictedContributionsCount: 3,
+        repositoryContributions: {
+          nodes: [
+            { isRestricted: false, occurredAt: '2026-01-02T10:00:00Z', repository: { name: 'city', isPrivate: false, stargazerCount: 100, primaryLanguage: { name: 'TypeScript' } } },
+            { isRestricted: false, occurredAt: '2026-02-01T10:00:00Z', repository: { name: 'secret-lab', isPrivate: true, stargazerCount: 0, primaryLanguage: null } },
+            { isRestricted: true, occurredAt: '2026-02-02T10:00:00Z', repository: null }
+          ]
+        },
+        popularPullRequestContribution: { isRestricted: false, pullRequest: { title: 'Add neon rain', number: 12, url: 'https://github.com/acme/engine/pull/12', comments: { totalCount: 31 }, repository: { nameWithOwner: 'acme/engine', isPrivate: false } } },
         contributionCalendar: {
           totalContributions: 49,
           weeks: [
@@ -36,10 +47,12 @@ export function sampleQ1() {
 }
 
 const commits = [
-  { message: 'Add skyline\n\nCo-authored-by: Copilot <copilot@github.com>', authoredDate: '2026-01-02T23:15:00+01:00', repo: 'OctoCat/city' },
-  { message: 'fix typo', authoredDate: '2026-01-05T09:00:00-08:00', repo: 'OctoCat/city' },
-  { message: 'fix typo', authoredDate: '2026-01-06T09:30:00-08:00', repo: 'acme/engine' },
-  { message: 'Merge pull request #1', authoredDate: '2026-01-07T10:00:00Z', repo: 'acme/engine' }
+  { message: 'Add skyline\n\nCo-authored-by: Copilot <copilot@github.com>', authoredDate: '2026-01-02T23:15:00+01:00', repo: 'OctoCat/city', additions: 120, deletions: 10 },
+  { message: 'fix typo', authoredDate: '2026-01-05T09:00:00-08:00', repo: 'OctoCat/city', additions: 1, deletions: 1 },
+  { message: 'fix typo', authoredDate: '2026-01-06T09:30:00-08:00', repo: 'acme/engine', additions: 2, deletions: 2 },
+  { message: 'Merge pull request #1', authoredDate: '2026-01-07T10:00:00Z', repo: 'acme/engine', additions: 0, deletions: 0 },
+  { message: 'ship it', authoredDate: '2026-02-11T03:47:00+01:00', repo: 'acme/engine', additions: 7, deletions: 3 },
+  { message: 'one more', authoredDate: '2026-02-12T01:05:00+01:00', repo: 'OctoCat/city', additions: 4, deletions: 0 }
 ];
 
 test('buildSnapshot maps GraphQL data to the frontend shape', () => {
@@ -89,4 +102,37 @@ test('yearRange clamps the current year to now', () => {
   const now = new Date('2026-06-01T12:00:00Z');
   assert.deepEqual(yearRange(2026, now), { from: '2026-01-01T00:00:00.000Z', to: '2026-06-01T12:00:00.000Z' });
   assert.equal(yearRange(2025, now).to, '2025-12-31T23:59:59.000Z');
+});
+
+test('buildSnapshot adds founded repos, landmark, popular PR, community and commit stats (public only)', () => {
+  const s = buildSnapshot({ q1: sampleQ1(), commits }, { year: 2026, now: new Date('2026-06-01T12:00:00Z') });
+  assert.deepEqual(s.founded, { count: 3, repos: [{ name: 'city', date: '2026-01-02', stars: 100, language: 'TypeScript' }] });
+  assert.deepEqual(s.landmark, { name: 'city', stars: 100, forks: 7 });
+  assert.deepEqual(s.popularPr, { title: 'Add neon rain', repo: 'acme/engine', number: 12, url: 'https://github.com/acme/engine/pull/12', comments: 31 });
+  assert.deepEqual(s.commitSample.lines, { additions: 134, deletions: 16, commits: 6 });
+  assert.deepEqual(s.commitSample.lastCall, { date: '2026-02-11', time: '03:47', repo: 'acme/engine' });
+  assert.deepEqual(s.user.organizations, [{ login: 'acme', avatar_url: 'https://avatars.githubusercontent.com/u/9' }]);
+  assert.equal(s.oss.answers, 4);
+  assert.equal(JSON.stringify(s).includes('secret-lab'), false);
+
+  const q1 = sampleQ1();
+  q1.user.contributionsCollection.popularPullRequestContribution.pullRequest.repository.isPrivate = true;
+  const withoutStats = buildSnapshot({ q1, commits: commits.map(({ additions, deletions, ...c }) => c) }, { year: 2026, now: new Date('2026-06-01T12:00:00Z') });
+  assert.equal(withoutStats.popularPr, null);
+  assert.equal(withoutStats.commitSample.lines, null);
+});
+
+test('fetchRaw retries the commit sample without diff stats when GitHub fails on them', async () => {
+  const queries = [];
+  const fetchImpl = async (url, { body }) => {
+    const { query } = JSON.parse(body);
+    queries.push(query);
+    if (queries.length === 1) return { ok: true, status: 200, json: async () => ({ data: sampleQ1() }) };
+    if (query.includes('additions')) return { ok: false, status: 502, json: async () => ({}) };
+    const history = { nodes: [{ message: 'fix', authoredDate: '2026-01-05T09:00:00Z' }] };
+    return { ok: true, status: 200, json: async () => ({ data: { r0: { defaultBranchRef: { target: { history } } }, r1: null } }) };
+  };
+  const raw = await fetchRaw('token', 'OctoCat', 2026, { now: new Date('2026-06-01T12:00:00Z'), fetchImpl });
+  assert.equal(queries.length, 3);
+  assert.equal(raw.commits.length, 1);
 });

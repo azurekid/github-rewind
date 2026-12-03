@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
+import { createMusic, BAR_SECONDS, MISSION_BARS } from './music.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
@@ -13,7 +14,6 @@ const fmt = n => Number(n).toLocaleString('en-US');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const mobile = matchMedia('(max-width: 980px), (max-height: 500px)').matches || (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 768);
-const phoneQuery = matchMedia('(max-width: 600px), (pointer: coarse) and (max-width: 980px), (max-height: 500px)');
 const portraitPhoneQuery = matchMedia('(pointer: coarse) and (orientation: portrait) and (max-width: 600px)');
 const HANDLE_RE = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -83,22 +83,40 @@ function turnstileChallenge() {
   });
 }
 
-async function acquireData() {
+// Keeps the loader moving while the server queries GitHub; a fresh build takes a few seconds, a cached city returns before the first tick.
+const BUILD_STEPS = ['QUERYING CONTRIBUTION GRAPH', 'COUNTING PULL REQUESTS AND REVIEWS', 'SAMPLING COMMIT HISTORY', 'SCANNING FOR AI FINGERPRINTS', 'ZONING TWELVE DISTRICTS', 'POURING FOUNDATIONS'];
+function loaderTicker(from, to) {
+  let pct = from, step = 0;
+  const timer = setInterval(() => {
+    pct += (to - pct) * 0.16;
+    setLoader($('#loader-text').textContent, Math.round(pct), BUILD_STEPS[step++]);
+  }, 900);
+  return () => clearInterval(timer);
+}
+
+async function acquireData(configLoaded) {
   if (demo) {
     const res = await fetch(DEMO.url);
     if (!res.ok) throw new LoadError('The demo city failed to load.', 'http');
     return res.json();
   }
-  setLoader('Scanning GitHub…', 25, `PULLING @${login.toUpperCase()} · ${year}`);
+  const signedIn = params.has('claimed');
+  setLoader(signedIn ? 'Building your verified city…' : 'Scanning GitHub…', 20, signedIn ? `SIGNED IN AS @${login.toUpperCase()} · TOKEN SEALED` : `PULLING @${login.toUpperCase()} · ${year}`);
+  const stopTicker = loaderTicker(20, 58);
   try {
     return await fetchCity();
   } catch (error) {
-    if (error.code !== 'challenge' || !CONFIG.turnstileSiteKey) throw error;
+    stopTicker();
+    if (error.code !== 'challenge') throw error;
+    await configLoaded;
+    if (!CONFIG.turnstileSiteKey) throw error;
     return fetchCity(await turnstileChallenge());
+  } finally {
+    stopTicker();
   }
 }
 
-const MISSING_TITLES = { 'not-found': 'Player not found', org: 'That is an organization', 'opted-out': 'City removed', rate: 'Traffic jam', busy: 'Traffic jam', config: 'Sign in to continue', challenge: 'Security check' };
+const MISSING_TITLES = { 'not-found': 'Player not found', org: 'That is an organization', 'opted-out': 'City removed', rate: 'Traffic jam', busy: 'Traffic jam', config: 'Sign in to continue', challenge: 'Security check', build: 'City build failed' };
 const NOTICES = {
   deleted: 'Your Commit City was removed. Nobody can look it up anymore unless you sign in again.',
   denied: 'GitHub sign-in was cancelled.',
@@ -185,44 +203,58 @@ function derive(d) {
   const mergeRate = Math.round((d.counts.prsMerged || 0) / (prs || 1) * 100);
   const topMsg = d.commitSample.topMessages[0] || ['—', 0];
   const wanted = d.total >= 2500 ? 5 : d.total >= 1200 ? 4 : d.total >= 600 ? 3 : d.total >= 200 ? 2 : 1;
+  // Snapshots built before schema 3 (and the bundled demo) don't have these; the UI hides what's missing.
+  const founded = d.founded?.count ?? 0;
   let persona;
   if (agentPrShare >= 25) persona = { cls: 'Netrunner', title: 'The AI Squad Leader', text: `You don't just write code, you run a crew of agents. ${agentPrs} coding-agent PRs reported for duty, ${d.ai.agentPrsMerged} made it to main, and ${humanPct}% of your commits still carry no AI fingerprint.` };
   else if (nightShare >= 30) persona = { cls: 'Solo', title: 'The Midnight Operator', text: `${nightShare}% of your commits hit after 22:00. The city sleeps. You ship.` };
   else if (extRepos >= 5) persona = { cls: 'Nomad', title: 'The Open-Source Drifter', text: `You shipped into ${extRepos} repositories you don't own. No turf too far.` };
   else if (d.streak.longest >= 30) persona = { cls: 'Merc', title: 'The Relentless', text: `A ${d.streak.longest}-day streak. Nobody stops you.` };
+  else if (founded >= 8) persona = { cls: 'Fixer', title: 'The City Planner', text: `You broke ground on ${founded} new repositories this year. Half this skyline has your name on the permit.` };
   else persona = { cls: 'Techie', title: 'The Builder', text: `${fmt(d.total)} contributions, one clean job at a time.` };
-  return { max, peakHour, dayShare, nightShare, peakWeekday, weekendShare, languages, aiShare, humanPct, agentPrShare, peakMonth, topDays, busiestIndex, streakEnd, elapsedDays, extRepos, mergeRate, topMsg, persona, prs, agentPrs, wanted };
+  return { max, peakHour, dayShare, nightShare, peakWeekday, weekendShare, languages, aiShare, humanPct, agentPrShare, peakMonth, topDays, busiestIndex, streakEnd, elapsedDays, extRepos, mergeRate, topMsg, persona, prs, agentPrs, wanted, founded };
 }
 
 /* ---------- Scene ---------- */
-const SPACING = 1.55;
+// The city sits on a 30-unit road grid: roads run along x ≡ 0 and z ≡ 15 (mod 30), so every block is centred on (15 + 30i, 30j).
+// Each month is one block ("district") in a 4 × 3 grid, Jan–Apr nearest the entrance boulevard at +z. Inside a district the
+// days form a calendar page: one column per week (Monday first), one row per weekday, with the weekend across a narrow street.
+const BLOCK = 30;
+const DISTRICT_X = [-45, -15, 15, 45];
+const DISTRICT_Z = [30, 0, -30];
+const CORE = { x: 60, z: 45 };
+const PLAZA_Z = 135; // open, wet plaza between the districts and the entrance boulevard
+const LOT_X = 3.4, LOT_Z = 3.0, WEEKEND_GAP = 2.2, TOWER_W = 2.4;
+const districtCenter = m => ({ x: DISTRICT_X[m % 4], z: DISTRICT_Z[Math.floor(m / 4)] });
 const FOG_COLOR = new THREE.Color('#0b0a16');
 const FOG_DENSITY = 0.0068;
 let renderer, composer, gradePass, scene, camera, controls, clock;
-let towers, towerMat, cityMat, city, beam, skyMat, streetMat, rain, cars, carData = [], lights = [], holos = [], beacons;
+let towers, towerMat, cityMat, city, beam, skyMat, streetMat, rain, cars, carData = [], traffic, trafficData = [], lamps, lights = [], holos = [], beacons;
 let webgl = true;
 const cityFootprints = [];
 
 const BUILDING_VERT = `
-  attribute float aIndex; attribute float aDelay; attribute float aHeight; attribute float aSeed; attribute float aGlow; attribute float aWidth; attribute vec3 aColor;
-  uniform float uRise;
+  attribute float aIndex; attribute float aDelay; attribute float aHeight; attribute float aSeed; attribute float aGlow; attribute float aWidth; attribute float aMark; attribute vec3 aColor;
+  uniform float uRise, uMark;
   varying vec3 vColor; varying vec2 vUv; varying vec3 vN;
-  varying float vH, vIndex, vHeight, vSeed, vGlow, vWidth, vFog;
+  varying float vH, vIndex, vHeight, vSeed, vGlow, vWidth, vFog, vMark;
   void main(){
-    vUv = uv; vN = normal; vH = position.y; vIndex = aIndex; vColor = aColor; vHeight = aHeight; vSeed = aSeed; vGlow = aGlow; vWidth = aWidth;
+    vUv = uv; vN = normal; vH = position.y; vIndex = aIndex; vColor = aColor; vHeight = aHeight; vSeed = aSeed; vGlow = aGlow; vWidth = aWidth; vMark = aMark;
     float r = clamp(uRise * 1.7 - aDelay, 0.0, 1.0);
     r = 1.0 - pow(1.0 - r, 3.0);
     vec3 p = position; p.y *= max(r, 0.002);
+    // Marked lots (e.g. founded repos) rise to at least a mid-rise while highlighted, so quiet days still show.
+    p.y *= mix(1.0, max(1.0, 10.0 / max(aHeight, 0.1)), aMark * uMark);
     vec4 mv = viewMatrix * modelMatrix * instanceMatrix * vec4(p, 1.0);
     vFog = -mv.z;
     gl_Position = projectionMatrix * mv;
   }`;
 
 const BUILDING_FRAG = `
-  uniform float uTime, uDim, uFogDensity, uWindowScale, uNeon, uSignChance, uCols, uWinBright;
+  uniform float uTime, uDim, uFogDensity, uWindowScale, uNeon, uSignChance, uCols, uWinBright, uLit, uMark;
   uniform vec2 uRange; uniform vec3 uFogColor;
   varying vec3 vColor; varying vec2 vUv; varying vec3 vN;
-  varying float vH, vIndex, vHeight, vSeed, vGlow, vWidth, vFog;
+  varying float vH, vIndex, vHeight, vSeed, vGlow, vWidth, vFog, vMark;
   float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   void main(){
     float top = step(0.5, vN.y);
@@ -234,7 +266,7 @@ const BUILDING_FRAG = `
     float win = step(0.2, f.x) * step(f.x, 0.8) * step(0.28, f.y) * step(f.y, 0.78);
     float face = floor(vN.x * 2.0 + vN.z * 3.0 + 3.0);
     float h = hash(cell + vec2(vSeed * 37.0 + face * 11.0, vSeed * 91.0));
-    float lit = step(h, mix(0.05, 0.62, vGlow)) * win * side;
+    float lit = step(h, mix(0.05, uLit, vGlow)) * win * side;
     float flick = 0.8 + 0.2 * step(0.5, fract(uTime * 0.4 + h * 13.0));
     vec3 winCol = mix(vec3(1.0, 0.72, 0.35), vec3(0.45, 0.9, 1.0), step(0.72, fract(h * 7.0)));
     winCol = mix(winCol, vColor, step(0.93, fract(h * 3.0)));
@@ -252,7 +284,7 @@ const BUILDING_FRAG = `
     float sflick = 0.55 + 0.45 * step(0.25, fract(uTime * 0.9 + vSeed * 5.0));
     col += vColor * sign * band * 2.2 * sflick;
     col += vColor * side * (1.0 - smoothstep(0.0, 1.2 / max(vHeight, 1.2), vH)) * 0.25;
-    float inR = step(uRange.x - 0.5, vIndex) * step(vIndex, uRange.y + 0.5);
+    float inR = max(step(uRange.x - 0.5, vIndex) * step(vIndex, uRange.y + 0.5), vMark * uMark);
     vec3 hot = vec3(0.99, 0.93, 0.04);
     float pulse = 0.75 + 0.25 * sin(uTime * 5.0);
     vec3 hl = body + hot * (edge * 2.6 + lit * 1.4 + side * 0.08) * pulse + hot * top * 0.8;
@@ -269,8 +301,8 @@ function buildingMaterial(opts) {
     vertexShader: BUILDING_VERT,
     fragmentShader: BUILDING_FRAG,
     uniforms: {
-      uTime: { value: 0 }, uRise: { value: opts.rise }, uDim: { value: 0 }, uRange: { value: new THREE.Vector2(-10, -10) },
-      uFogDensity: { value: FOG_DENSITY }, uFogColor: { value: FOG_COLOR }, uWindowScale: { value: opts.windowScale }, uNeon: { value: opts.neon }, uSignChance: { value: opts.signChance }, uCols: { value: opts.cols }, uWinBright: { value: opts.winBright }
+      uTime: { value: 0 }, uRise: { value: opts.rise }, uDim: { value: 0 }, uMark: { value: 0 }, uRange: { value: new THREE.Vector2(-10, -10) },
+      uFogDensity: { value: FOG_DENSITY }, uFogColor: { value: FOG_COLOR }, uWindowScale: { value: opts.windowScale }, uNeon: { value: opts.neon }, uSignChance: { value: opts.signChance }, uCols: { value: opts.cols }, uWinBright: { value: opts.winBright }, uLit: { value: opts.lit ?? 0.62 }
     }
   });
 }
@@ -291,11 +323,15 @@ function towerColor(t) {
   return new THREE.Color(PALETTE.y);
 }
 
-function dayPosition(dateStr, jan1Dow) {
+function lotPosition(dateStr) {
   const date = new Date(`${dateStr}T00:00:00Z`);
+  const month = date.getUTCMonth();
+  const firstDow = (new Date(Date.UTC(date.getUTCFullYear(), month, 1)).getUTCDay() + 6) % 7;
+  const dow = (date.getUTCDay() + 6) % 7;
+  const week = Math.floor((date.getUTCDate() - 1 + firstDow) / 7);
+  const { x, z } = districtCenter(month);
   const doy = Math.round((date - Date.UTC(date.getUTCFullYear(), 0, 1)) / 864e5);
-  const week = Math.floor((doy + jan1Dow) / 7);
-  return { x: (week - 26) * SPACING, z: (date.getUTCDay() - 3) * SPACING, week };
+  return { x: x + (week - 2.5) * LOT_X, z: z + dow * LOT_Z + (dow >= 5 ? WEEKEND_GAP : 0) - (6 * LOT_Z + WEEKEND_GAP) / 2, month, doy };
 }
 
 function holoTexture(title, sub, accent, label) {
@@ -330,15 +366,38 @@ function holoTexture(title, sub, accent, label) {
   return tex;
 }
 
+function signTexture(title, value, accent) {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = 'rgba(2, 8, 16, 0.6)';
+  x.fillRect(0, 0, 512, 128);
+  x.lineWidth = 8;
+  x.strokeStyle = accent;
+  x.strokeRect(4, 4, 504, 120);
+  x.fillStyle = accent;
+  x.font = '84px Anton, Impact, sans-serif';
+  x.fillText(title, 26, 102);
+  x.fillStyle = '#ffffff';
+  x.font = '44px "Share Tech Mono", monospace';
+  x.textAlign = 'right';
+  x.fillText(value, 486, 92);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function addRepoHolos(d) {
   holos.filter(h => h.userData.repo).forEach(h => { scene.remove(h); h.material.map.dispose(); h.material.dispose(); h.geometry.dispose(); });
   holos = holos.filter(h => !h.userData.repo);
   const repos = d.commitSample.topRepos.slice(0, 5);
-  const holoSpots = [[-62, 30, -36], [62, 34, -34], [-66, 22, 30], [66, 26, 28], [0, 40, -78]];
+  // Above the district avenues, inside the city, so the wet plaza reflects them with nothing in the way.
+  const holoSpots = [[-30, 34, -15], [30, 38, -15], [-60, 28, 15], [60, 30, 15], [0, 44, -45]];
   const accents = [PALETTE.y, PALETTE.c, PALETTE.m, PALETTE.r, PALETTE.c];
   repos.forEach(([repo, count], i) => {
     const name = repo.split('/')[0].toLowerCase() === d.user.login.toLowerCase() ? repo.split('/')[1] : repo;
-    const tex = holoTexture(name.toUpperCase(), `${count} COMMITS // ${d.year}`, accents[i], i === 0 ? 'TOP DISTRICT' : `DISTRICT 0${i + 1}`);
+    const tex = holoTexture(name.toUpperCase(), `${count} COMMITS // ${d.year}`, accents[i], i === 0 ? 'TOP REPO' : `REPO 0${i + 1}`);
     const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(26, 13), mat);
     mesh.position.set(...holoSpots[i]);
@@ -409,21 +468,44 @@ function buildScene(d, s) {
       void main(){
         vec2 p = vW.xz;
         float n = noise(p * 0.06) * 0.6 + noise(p * 0.3) * 0.3 + noise(p * 1.5) * 0.1;
-        float puddle = smoothstep(0.42, 0.62, n);
-        float alpha = mix(0.86, 0.18, puddle);
+        float puddle = smoothstep(0.38, 0.56, n);
+        float alpha = mix(0.8, 0.12, puddle);
         vec3 col = vec3(0.01, 0.012, 0.018) * (0.7 + 0.6 * noise(p * 4.0));
-        bool plaza = abs(p.x) < 75.0 && abs(p.y) < 45.0;
+        // The entrance plaza is a pedestrian square of rain-soaked stone, almost a mirror for the neon and billboards.
+        bool plaza = abs(p.x) < ${CORE.x}.0 && p.y > ${(CORE.z + 2.5).toFixed(1)} && p.y < ${PLAZA_Z}.0;
+        // Distance to the nearest road along z (x ≡ 0) and along x (z ≡ 15); the entrance boulevard (x = 0, z > ${PLAZA_Z}) is wider.
+        float halfX = (p.y > ${PLAZA_Z}.0 && abs(p.x) < 9.0) ? 7.0 : 2.5;
+        float dx = abs(mod(p.x + ${BLOCK / 2}.0, ${BLOCK}.0) - ${BLOCK / 2}.0);
+        float dz = abs(mod(p.y, ${BLOCK}.0) - ${BLOCK / 2}.0);
+        bool onX = dx < halfX, onZ = dz < 2.5;
+        vec3 paint = vec3(0.95, 0.85, 0.3);
         if (plaza) {
-          vec2 t = abs(fract(p / ${SPACING.toFixed(2)} - 0.5) - 0.5) * ${SPACING.toFixed(2)};
+          float wet = max(puddle, 0.55);
+          vec2 t = abs(fract(p / 6.0 - 0.5) - 0.5) * 6.0;
+          float seam = 1.0 - smoothstep(0.03, 0.09, min(t.x, t.y));
+          float edge = 1.0 - smoothstep(0.05, 0.25, abs(abs(p.x) - ${CORE.x - 1}.0));
+          alpha = mix(0.6, 0.05, wet);
+          col = vec3(0.008, 0.01, 0.016) + vec3(0.0, 0.35, 0.45) * seam * 0.12 * (1.0 - wet) + vec3(0.99, 0.93, 0.04) * edge * 0.4;
+        } else if (onX && !onZ) {
+          float center = halfX > 3.0 ? 1.0 - smoothstep(0.06, 0.12, abs(dx - 0.18)) : (1.0 - smoothstep(0.06, 0.14, dx)) * step(0.5, fract(p.y * 0.12));
+          float lanes = halfX > 3.0 ? (1.0 - smoothstep(0.05, 0.1, abs(dx - 3.5))) * step(0.5, fract(p.y * 0.1)) : 0.0;
+          float zebra = step(2.7, dz) * step(dz, 4.3) * step(0.5, fract(p.x * 1.1));
+          col += paint * center * 0.4 + vec3(0.8) * (lanes * 0.25 + zebra * 0.16 * (1.0 - puddle));
+        } else if (onZ && !onX) {
+          float center = (1.0 - smoothstep(0.06, 0.14, dz)) * step(0.5, fract(p.x * 0.12));
+          float zebra = step(halfX + 0.2, dx) * step(dx, halfX + 1.8) * step(0.5, fract(p.y * 1.1));
+          col += paint * center * 0.4 + vec3(0.8) * zebra * 0.16 * (1.0 - puddle);
+        } else if (!onX && !onZ && abs(p.x) < ${CORE.x}.0 && p.y > -${CORE.z}.0 && p.y < ${PLAZA_Z}.0) {
+          // Districts and the entrance plaza: paved, with neon curbs. Each district's lots are outlined in yellow.
+          vec2 t = abs(fract(p / 1.5 - 0.5) - 0.5) * 1.5;
           float tile = 1.0 - smoothstep(0.02, 0.06, min(t.x, t.y));
-          col += vec3(0.0, 0.5, 0.6) * tile * 0.3 * (1.0 - puddle) + vec3(0.02, 0.025, 0.05);
-          float border = 1.0 - smoothstep(0.1, 0.3, min(abs(abs(p.x) - 74.0), abs(abs(p.y) - 44.0)));
-          col += vec3(0.99, 0.93, 0.04) * border * 0.6;
-        } else {
-          vec2 g = abs(fract(p / 30.0 - 0.5) - 0.5) * 30.0;
-          float road = min(g.x, g.y);
-          float lane = (1.0 - smoothstep(0.08, 0.18, road)) * step(0.5, fract((g.x < g.y ? p.y : p.x) * 0.12));
-          col += vec3(0.95, 0.85, 0.3) * lane * 0.35;
+          float curb = 1.0 - smoothstep(0.04, 0.16, min(dx - halfX, dz - 2.5));
+          col += vec3(0.0, 0.5, 0.6) * (tile * 0.16 * (1.0 - puddle) + curb * 0.5) + vec3(0.02, 0.025, 0.05);
+          if (p.y < ${CORE.z}.0) {
+            vec2 l = vec2(mod(p.x, ${BLOCK}.0), mod(p.y + ${BLOCK / 2}.0, ${BLOCK}.0)) - ${BLOCK / 2}.0;
+            float border = 1.0 - smoothstep(0.05, 0.2, abs(max(abs(l.x) - 10.4, abs(l.y) - 12.0)));
+            col += vec3(0.99, 0.93, 0.04) * border * 0.55;
+          }
         }
         float fog = 1.0 - exp(-uFogDensity * uFogDensity * vFog * vFog);
         col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
@@ -441,19 +523,20 @@ function buildScene(d, s) {
   const cityCount = mobile ? 520 : 950;
   const cGeo = new THREE.BoxGeometry(1, 1, 1);
   cGeo.translate(0, 0.5, 0);
-  const cAttr = { aIndex: new Float32Array(cityCount).fill(-100), aDelay: new Float32Array(cityCount), aHeight: new Float32Array(cityCount), aSeed: new Float32Array(cityCount), aGlow: new Float32Array(cityCount), aWidth: new Float32Array(cityCount), aColor: new Float32Array(cityCount * 3) };
+  const cAttr = { aIndex: new Float32Array(cityCount).fill(-100), aDelay: new Float32Array(cityCount), aHeight: new Float32Array(cityCount), aSeed: new Float32Array(cityCount), aGlow: new Float32Array(cityCount), aWidth: new Float32Array(cityCount), aMark: new Float32Array(cityCount), aColor: new Float32Array(cityCount * 3) };
   cityMat = buildingMaterial({ rise: 1, windowScale: 0.42, neon: 0.55, signChance: 0.2, cols: 1.1, winBright: 0.75 });
   city = new THREE.InstancedMesh(cGeo, cityMat, cityCount);
   const m = new THREE.Matrix4();
   const palette = [PALETTE.c, PALETTE.m, PALETTE.r, PALETTE.y, PALETTE.c, PALETTE.m];
   let placed = 0;
+  // Distance from a block centre: blocks are centred on x ≡ 15 and z ≡ 0 (mod 30), with 5-unit roads between them.
+  const g = (v, s2) => Math.abs(((v % s2) + s2) % s2 - s2 / 2);
   while (placed < cityCount) {
     const px = (r() - 0.5) * 760, pz = (r() - 0.5) * 760 - 60;
-    if (Math.abs(px) < 82 && Math.abs(pz) < 52) continue;
-    if (Math.abs(px) < 46 && pz > 40 && pz < 170) continue;
-    const g = (v, s2) => Math.abs(((v % s2) + s2) % s2 - s2 / 2);
     const w = 4 + r() * 7, dpt = 4 + r() * 7;
-    if (g(px, 30) + w / 2 > 12.5 || g(pz, 30) + dpt / 2 > 12.5) continue;
+    if (Math.abs(px) < CORE.x && pz > -CORE.z && pz < PLAZA_Z) continue;
+    if (pz >= PLAZA_Z && Math.abs(px) - w / 2 < 7) continue;
+    if (g(px, BLOCK) + w / 2 > 12.5 || g(pz + BLOCK / 2, BLOCK) + dpt / 2 > 12.5) continue;
     const dist = Math.hypot(px, pz);
     const hgt = 10 + Math.min(1, Math.max(0, dist - 70) / 240) * 80 + Math.pow(r(), 2.5) * 100 * Math.min(1, dist / 160);
     m.compose(new THREE.Vector3(px, 0, pz), new THREE.Quaternion(), new THREE.Vector3(w, hgt, dpt));
@@ -466,37 +549,40 @@ function buildScene(d, s) {
     cityFootprints.push([px, pz, w, dpt, hgt]);
     placed++;
   }
-  setInstancedAttrs(cGeo, { aIndex: [cAttr.aIndex, 1], aDelay: [cAttr.aDelay, 1], aHeight: [cAttr.aHeight, 1], aSeed: [cAttr.aSeed, 1], aGlow: [cAttr.aGlow, 1], aWidth: [cAttr.aWidth, 1], aColor: [cAttr.aColor, 3] });
+  setInstancedAttrs(cGeo, { aIndex: [cAttr.aIndex, 1], aDelay: [cAttr.aDelay, 1], aHeight: [cAttr.aHeight, 1], aSeed: [cAttr.aSeed, 1], aGlow: [cAttr.aGlow, 1], aWidth: [cAttr.aWidth, 1], aMark: [cAttr.aMark, 1], aColor: [cAttr.aColor, 3] });
   city.computeBoundingSphere();
   scene.add(city);
 
-  // Contribution skyline
+  // Contribution skyline: one tower per day, laid out in month districts
   const cal = d.calendar;
-  const jan1Dow = new Date(Date.UTC(d.year, 0, 1)).getUTCDay();
-  const tGeo = new THREE.BoxGeometry(1.22, 1, 1.22);
+  const tGeo = new THREE.BoxGeometry(TOWER_W, 1, TOWER_W);
   tGeo.translate(0, 0.5, 0);
   const n = cal.length;
-  const tAttr = { aIndex: new Float32Array(n), aDelay: new Float32Array(n), aHeight: new Float32Array(n), aSeed: new Float32Array(n), aGlow: new Float32Array(n), aWidth: new Float32Array(n).fill(1.1), aColor: new Float32Array(n * 3) };
-  towerMat = buildingMaterial({ rise: reduced ? 1 : 0, windowScale: 2.0, neon: 1.25, signChance: 0.1, cols: 3.0, winBright: 1.5 });
+  const tAttr = { aIndex: new Float32Array(n), aDelay: new Float32Array(n), aHeight: new Float32Array(n), aSeed: new Float32Array(n), aGlow: new Float32Array(n), aWidth: new Float32Array(n).fill(TOWER_W), aMark: new Float32Array(n), aColor: new Float32Array(n * 3) };
+  // Days a public repo was founded light up in the New Construction mission.
+  const foundedDays = new Set((d.founded?.repos || []).map(r => r.date));
+  // Wider towers seen up close: fewer, dimmer lit windows so street-level shots don't bloom out.
+  towerMat = buildingMaterial({ rise: reduced ? 1 : 0, windowScale: 2.4, neon: 1.0, signChance: 0.1, cols: 2.6, winBright: 0.85, lit: 0.4 });
   towers = new THREE.InstancedMesh(tGeo, towerMat, n);
   const positions = [];
   cal.forEach((c, i) => {
-    const { x, z, week } = dayPosition(c.date, jan1Dow);
+    const { x, z, doy, month } = lotPosition(c.date);
     const t = c.count / s.max;
-    const h = c.count === 0 ? 0.12 : 0.8 + Math.pow(t, 0.72) * 44;
+    const h = c.count === 0 ? 0.12 : 1 + Math.pow(t, 0.72) * 46;
     m.compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion(), new THREE.Vector3(1, h, 1));
     towers.setMatrixAt(i, m);
     tAttr.aIndex[i] = i;
-    tAttr.aDelay[i] = week / 53 * 0.7;
+    tAttr.aDelay[i] = doy / 366 * 0.7;
     tAttr.aHeight[i] = h;
     tAttr.aSeed[i] = (i * 0.618) % 1;
     tAttr.aGlow[i] = c.count === 0 ? 0 : 0.25 + Math.pow(t, 0.6) * 0.75;
     const col = c.count === 0 ? new THREE.Color('#1b2233') : towerColor(t);
     if (c.date > d.through) col.set('#0c0f18');
     col.toArray(tAttr.aColor, i * 3);
-    positions.push({ x, z, h, t });
+    tAttr.aMark[i] = foundedDays.has(c.date) ? 1 : 0;
+    positions.push({ x, z, h, t, month });
   });
-  setInstancedAttrs(tGeo, { aIndex: [tAttr.aIndex, 1], aDelay: [tAttr.aDelay, 1], aHeight: [tAttr.aHeight, 1], aSeed: [tAttr.aSeed, 1], aGlow: [tAttr.aGlow, 1], aWidth: [tAttr.aWidth, 1], aColor: [tAttr.aColor, 3] });
+  setInstancedAttrs(tGeo, { aIndex: [tAttr.aIndex, 1], aDelay: [tAttr.aDelay, 1], aHeight: [tAttr.aHeight, 1], aSeed: [tAttr.aSeed, 1], aGlow: [tAttr.aGlow, 1], aWidth: [tAttr.aWidth, 1], aMark: [tAttr.aMark, 1], aColor: [tAttr.aColor, 3] });
   towers.computeBoundingSphere();
   towers.userData.positions = positions;
   scene.add(towers);
@@ -514,11 +600,56 @@ function buildScene(d, s) {
   }));
   scene.add(beacons);
 
+  // Streetlights on the district sidewalks, through the plaza and down the entrance boulevard
+  const roadDist = (x, z) => Math.min(BLOCK / 2 - g(x, BLOCK), BLOCK / 2 - g(z + BLOCK / 2, BLOCK));
+  const lampSpots = [];
+  const lampAt = (x, z, warm) => {
+    if (Math.abs(x) < CORE.x && z > -CORE.z && z < CORE.z + 4 && roadDist(x, z) > 2.5) lampSpots.push([x, 5.5, z, warm]);
+  };
+  for (let x = -CORE.x; x <= CORE.x; x += BLOCK) for (let z = -CORE.z; z <= CORE.z; z += 7.5) { lampAt(x - 3.2, z, 1); lampAt(x + 3.2, z, 1); }
+  for (let z = -CORE.z; z <= CORE.z; z += BLOCK) for (let x = -CORE.x; x <= CORE.x; x += 7.5) { lampAt(x, z - 3.2, 0); lampAt(x, z + 3.2, 0); }
+  for (let z = PLAZA_Z; z <= 230; z += 9) lampSpots.push([-7.6, 5.5, z, 1], [7.6, 5.5, z, 1]);
+  const lGeo = new THREE.BufferGeometry();
+  lGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(lampSpots.flatMap(l => l.slice(0, 3))), 3));
+  lGeo.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(lampSpots.flatMap(l => (l[3] ? [1, 0.72, 0.4] : [0.45, 0.9, 1]))), 3));
+  lamps = new THREE.Points(lGeo, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: 'attribute vec3 aColor; varying vec3 vC; void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vC = aColor; gl_PointSize = min(48.0, 18.0 * (60.0 / -mv.z)); gl_Position = projectionMatrix * mv; }',
+    fragmentShader: 'varying vec3 vC; void main(){ float d = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.0, d); a *= a; gl_FragColor = vec4(vC * 1.5 * a, a); }'
+  }));
+  scene.add(lamps);
+
+  // District signs: each month's block carries its name and total in neon
+  d.monthly.forEach((total, month) => {
+    const { x, z } = districtCenter(month);
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(6.4, 1.6),
+      new THREE.MeshBasicMaterial({ map: signTexture(MONTHS[month].toUpperCase(), fmt(total), [PALETTE.c, PALETTE.m, PALETTE.y, PALETTE.r][month % 4]), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })
+    );
+    sign.position.set(x - 6.6, 7.5, z + 12.2);
+    scene.add(sign);
+  });
+
+  // Street traffic: head- and taillights driving on the right along the road grid
+  const trafficCount = mobile ? 70 : 160;
+  traffic = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 0.32, 1.9), new THREE.MeshBasicMaterial({ toneMapped: false }), trafficCount);
+  traffic.frustumCulled = false;
+  const tr = rand(7);
+  for (let i = 0; i < trafficCount; i++) {
+    const alongZ = tr() < 0.55;
+    const dir = tr() < 0.5 ? 1 : -1;
+    const road = (Math.floor(tr() * 13) - 6) * BLOCK + (alongZ ? 0 : BLOCK / 2);
+    const lane = alongZ && road === 0 ? 4 : 1.2;
+    trafficData.push({ alongZ, dir, line: road + dir * (alongZ ? -lane : lane), speed: 8 + tr() * 10, offset: tr() * 360 });
+    traffic.setColorAt(i, dir > 0 ? new THREE.Color(3.2, 2.9, 2.4) : new THREE.Color(3.4, 0.12, 0.22));
+  }
+  scene.add(traffic);
+
   // Holographic billboards
   addRepoHolos(d);
   const mainTex = holoTexture(`@${d.user.login.toUpperCase()}`, `${fmt(d.total)} CONTRIBUTIONS // ${d.year}`, PALETTE.y, 'COMMIT CITY');
   const main = new THREE.Mesh(new THREE.PlaneGeometry(52, 26), new THREE.MeshBasicMaterial({ map: mainTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false }));
-  main.position.set(0, 62, -150);
+  main.position.set(0, 66, -150);
   main.userData.phase = 0;
   main.userData.fixed = true;
   holos.push(main);
@@ -530,7 +661,7 @@ function buildScene(d, s) {
     new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: { uOpacity: { value: 0 }, uTime: { value: 0 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: 'varying vec2 vUv; uniform float uOpacity; uniform float uTime; void main(){ float a = pow(1.0 - vUv.y, 2.2) * uOpacity * (0.75 + 0.25 * sin(uTime * 8.0 + vUv.y * 60.0)); gl_FragColor = vec4(vec3(0.99, 0.93, 0.04) * a * 1.6, a); }'
+      fragmentShader: 'varying vec2 vUv; uniform float uOpacity; uniform float uTime; void main(){ float a = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 2.2) * uOpacity * (0.75 + 0.25 * sin(uTime * 8.0 + vUv.y * 60.0)); gl_FragColor = vec4(vec3(0.99, 0.93, 0.04) * a * 1.6, a); }'
     })
   );
   beam.position.y = 160;
@@ -559,7 +690,7 @@ function buildScene(d, s) {
   const cr = rand(42);
   for (let i = 0; i < carCount; i++) {
     const lane = Math.floor(cr() * 4);
-    carData.push({ rx: 70 + lane * 40 + cr() * 20, rz: 60 + lane * 35 + cr() * 20, y: 18 + lane * 9 + cr() * 4, speed: (0.04 + cr() * 0.05) * (lane % 2 ? -1 : 1), phase: cr() * Math.PI * 2, cz: -40 });
+    carData.push({ rx: 70 + lane * 40 + cr() * 20, rz: 60 + lane * 35 + cr() * 20, y: 18 + lane * 9 + cr() * 4, speed: (0.04 + cr() * 0.05) * (lane % 2 ? -1 : 1), phase: cr() * Math.PI * 2, cz: 0 });
     cars.setColorAt(i, cr() > 0.5 ? new THREE.Color(4, 3.6, 3) : new THREE.Color(4, 0.2, 0.4));
   }
   scene.add(cars);
@@ -642,6 +773,7 @@ const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const cam = { fromPos: v3(0, 8, 90), fromTgt: v3(0, 4, -40), toPos: v3(0, 8, 90), toTgt: v3(0, 4, -40), t: 1, dur: 2.6, target: v3(0, 4, -40) };
 const narrow = () => innerWidth / innerHeight < 1.15;
 const towerAt = i => { const p = towers?.userData.positions[i]; return p ? v3(p.x, p.h, p.z) : v3(0, 0, 0); };
+const monthAt = i => towers?.userData.positions[i]?.month ?? 0;
 
 function flyTo(shot) {
   if (!webgl) return;
@@ -651,6 +783,10 @@ function flyTo(shot) {
   cam.toTgt.copy(shot.target);
   cam.drift = shot.drift ?? 1;
   cam.orbit = shot.orbit || false;
+  cam.dolly = shot.dolly || null;
+  // Long moves arc up over the rooftops instead of cutting through towers.
+  cam.lift = shot.lift ?? Math.min(36, Math.max(0, cam.fromPos.distanceTo(cam.toPos) - 20) * 0.3);
+  cam.idle = 0;
   cam.t = reduced ? 1 : 0;
   if (reduced) { camera.position.copy(shot.pos); cam.target.copy(shot.target); camera.lookAt(cam.target); }
 }
@@ -658,7 +794,7 @@ function flyTo(shot) {
 /* ---------- Chapters ---------- */
 let D, S, CHAPTERS = [];
 const state = { index: 0, playing: false, elapsed: 0, chapter: null, shot: null, exploring: false, glitch: 0 };
-const CHAPTER_MS = 6000;
+const CHAPTER_MS = MISSION_BARS * BAR_SECONDS * 1000; // one mission = 3 bars of the soundtrack
 
 function monthBars() {
   const max = Math.max(...D.monthly);
@@ -730,26 +866,28 @@ function buildChapters() {
   return [
     {
       name: 'Welcome to Commit City',
-      shot: () => ({ pos: v3(0, 5, narrow() ? 138 : 96), target: v3(0, 16, -60), drift: 0.6 }),
+      // Establishing shot across the wet plaza: the city and its neon billboards, mirrored in the street.
+      shot: () => ({ pos: v3(0, 4.2, narrow() ? 168 : 128), target: v3(0, 0, -20), drift: 0.5, dolly: v3(0, 0.4, -8) }),
       html: () => demo
         ? `<div class="panel-tag">// DEMO CITY · @${esc(u.login)}</div>
         <h1>Build <span class="hl">your</span> Commit City</h1>
-        <p class="lead">Every day you contribute becomes a skyscraper. Raise your own city, or tour the demo first.</p>
+        <p class="lead intro-lead">Every day you contribute becomes a skyscraper. Raise your own city, or tour the demo first.</p>
         <div data-form-slot></div>
         <div class="cta-row"><button class="cp-btn ghost" data-action="start">▶ Tour demo</button><button class="cp-btn ghost" data-action="explore">Free roam</button></div>`
         : `<div class="panel-tag">// ${D.claimed ? 'VERIFIED · ' : ''}${esc(period)}</div>
         <h1>Welcome to <span class="hl">Commit City</span>, @${esc(u.login)}</h1>
-        <p class="lead">Every day you contributed is a skyscraper. The busier the day, the higher it climbs. ${D.calendar.length} blocks, one city, built by you.</p>
+        <p class="lead">Every day you contributed is a skyscraper, every month a district. The busier the day, the higher it climbs. ${D.calendar.length} towers, one city, built by you.</p>
         <div class="cta-row"><button class="cp-btn" data-action="start">▶ Start mission</button><button class="cp-btn ghost" data-action="explore">Free roam</button><button class="cp-btn ghost" data-action="player">Switch player</button></div>`,
       widget: () => `<div class="panel-tag">// CHARACTER PROFILE</div>
         <div class="profile"><img src="${esc(u.avatar_url)}&s=168" alt="" crossorigin="anonymous"><div><h3>${esc(u.name || u.login)}</h3><p>@${esc(u.login)} · since ${new Date(u.created_at).getFullYear()}</p></div></div>
         ${u.bio ? `<p class="bio">${esc(u.bio)}</p>` : ''}
-        <div class="kv"><div><b>${fmt(u.public_repos)}</b><span>Repos</span></div><div><b>${fmt(u.followers)}</b><span>Followers</span></div><div><b>${fmt(D.oss.starsOwned)}</b><span>Stars</span></div></div>`
+        <div class="kv"><div><b>${fmt(u.public_repos)}</b><span>Repos</span></div><div><b>${fmt(u.followers)}</b><span>Followers</span></div><div><b>${fmt(D.oss.starsOwned)}</b><span>Stars</span></div></div>
+        ${u.organizations?.length ? `<div class="orgs"><span>Crews</span>${u.organizations.map(o => `<img src="${esc(o.avatar_url)}${o.avatar_url.includes('?') ? '&' : '?'}s=64" alt="${esc(o.login)}" title="${esc(o.login)}">`).join('')}${u.orgCount > u.organizations.length ? `<em>+${u.orgCount - u.organizations.length}</em>` : ''}</div>` : ''}`
     },
     {
       name: 'The city you built',
-      shot: () => ({ pos: v3(-54, 32, narrow() ? 100 : 66), target: v3(4, 6, 0) }),
-      html: () => `<div class="panel-tag">// MISSION 01</div>
+      shot: () => (narrow() ? { pos: v3(-20, 100, 76), target: v3(0, 0, -6) } : { pos: v3(-26, 62, 70), target: v3(2, 2, -8), dolly: v3(12, 0, 0) }),
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>The city <span class="hl">you built</span></h2>
         <div class="big" data-count="${D.total}">${fmt(D.total)}</div>
         <p class="big-label">Contributions</p>
@@ -762,8 +900,13 @@ function buildChapters() {
       name: 'Heist day',
       focus: () => [S.busiestIndex, S.busiestIndex],
       beam: () => S.busiestIndex,
-      shot: () => { const p = towerAt(S.busiestIndex); return { pos: v3(p.x + 18, p.y * 0.75 + 7, p.z + (narrow() ? 40 : 26)), target: v3(p.x, p.y * 0.55, p.z) }; },
-      html: () => `<div class="panel-tag">// MISSION 02</div>
+      shot: () => {
+        // Street level on the avenue in front of the district, looking up at the tower.
+        const p = towerAt(S.busiestIndex);
+        const avenue = districtCenter(monthAt(S.busiestIndex)).z + BLOCK / 2;
+        return { pos: v3(p.x + (narrow() ? 10 : 16), 4.5, avenue + 1.2), target: v3(p.x, p.y * 0.55, p.z), drift: 0.4, dolly: v3(-6, 1.5, 0) };
+      },
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>Heist day: <span class="hl">${esc(busiestDate)}</span></h2>
         <div class="big" data-count="${busiest?.count || 0}">${busiest?.count || 0}</div>
         <p class="big-label">Contributions in one day</p>
@@ -772,19 +915,23 @@ function buildChapters() {
     },
     {
       name: S.dayShare >= 60 ? 'Day shift' : 'Night shift',
-      shot: () => ({ pos: v3(52, 4.5, narrow() ? 42 : 24), target: v3(-14, 8, -2) }),
-      html: () => `<div class="panel-tag">// MISSION 03</div>
+      shot: () => ({ pos: v3(58, 3.2, 15), target: v3(-40, 8, 15), drift: 0.3, dolly: v3(-34, 0, 0) }),
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>${S.dayShare >= 60 ? 'Day-shift <span class="hl">operator</span>' : S.nightShare >= 25 ? 'Night-shift <span class="hl">runner</span>' : 'Always <span class="hl">online</span>'}</h2>
         <div class="big">${String(S.peakHour).padStart(2, '0')}<small>:00</small></div>
         <p class="big-label">Peak hour</p>
         <p class="lead"><strong>${S.dayShare}%</strong> of commits land between 09:00 and 18:00. <strong>${WEEKDAY_FULL[S.peakWeekday]}</strong> is when you hit hardest. Weekends get ${S.weekendShare}%.</p>
         <p class="fine">${fmt(sample)} SAMPLED COMMITS · LOCAL COMMIT TIMEZONE</p>`,
-      widget: () => `<div class="panel-tag">// ACTIVITY SCAN</div>${hourClock()}${weekdayStrip()}`
+      widget: () => {
+        const last = D.commitSample.lastCall;
+        const lastDay = last && new Date(`${last.date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
+        return `<div class="panel-tag">// ACTIVITY SCAN</div>${hourClock()}${weekdayStrip()}${last ? `<p class="fine">LAST CALL: ${esc(last.time)} ON ${esc(lastDay)} · ${esc(last.repo.split('/')[1] || last.repo)}</p>` : ''}`;
+      }
     },
     {
       name: 'Loadout',
-      shot: () => ({ pos: v3(-18, narrow() ? 78 : 52, narrow() ? 110 : 72), target: v3(4, 4, -2) }),
-      html: () => `<div class="panel-tag">// MISSION 04</div>
+      shot: () => ({ pos: v3(6, narrow() ? 150 : 112, narrow() ? 46 : 38), target: v3(0, 0, -4), drift: 0.4 }),
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>Primary weapon: <span class="hl">${esc(S.languages[0]?.name || '—')}</span></h2>
         <div class="big" data-count="${S.languages[0]?.pct || 0}" data-suffix="%">${S.languages[0]?.pct || 0}%</div>
         <p class="big-label">Of your commits</p>
@@ -793,8 +940,8 @@ function buildChapters() {
     },
     {
       name: 'Netrun: Human vs AI',
-      shot: () => ({ pos: v3(-36, 16, narrow() ? -66 : -44), target: v3(6, 7, 2) }),
-      html: () => `<div class="panel-tag">// MISSION 05</div>
+      shot: () => ({ pos: v3(-46, narrow() ? 14 : 9, -45), target: v3(8, 14, 8), dolly: v3(16, 1, 0) }),
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>Netrun: <span class="hl">human</span> vs <span class="rd">machine</span></h2>
         <div class="big" data-count="${S.humanPct}" data-suffix="%">${S.humanPct}%</div>
         <p class="big-label">Commits with no AI fingerprint</p>
@@ -814,24 +961,46 @@ function buildChapters() {
     },
     {
       name: 'Crew jobs',
-      shot: () => ({ pos: v3(0, 30, narrow() ? 132 : 98), target: v3(0, 36, -150) }),
-      html: () => `<div class="panel-tag">// MISSION 06</div>
+      shot: () => ({ pos: v3(0, 22, narrow() ? 96 : 78), target: v3(0, 46, -150), dolly: v3(0, 4, -12) }),
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>Crew jobs: <span class="hl">other people's turf</span></h2>
         <div class="big" data-count="${S.extRepos}">${S.extRepos}</div>
         <p class="big-label">Repos you don't own</p>
         <p class="lead">You pushed <strong>${fmt(D.oss.externalCommits)} commits</strong> and <strong>${D.oss.externalPrs} pull requests</strong> into other crews' codebases. ${D.oss.externalPrsMerged} PRs landed.</p>`,
       widget: () => `<div class="panel-tag">// CREWS JOINED</div><ol class="rank">${D.oss.topExternal.map(([repo, n], i) => `<li><span class="n">0${i + 1}</span><span class="name" title="${esc(repo)}">${esc(repo)}</span><span class="v">${n}</span></li>`).join('') || '<li><span class="n">—</span><span class="name">NO CREW JOBS YET</span><span class="v">0</span></li>'}</ol>
-        <div class="stat-grid" style="margin-top:10px"><div class="stat"><b>${fmt(D.oss.starsOwned)}</b><span>Stars on your repos</span></div><div class="stat"><b>${fmt(D.oss.forksOwned)}</b><span>Forks of your work</span></div></div>`
+        <div class="stat-grid" style="margin-top:.625rem"><div class="stat"><b>${fmt(D.oss.starsOwned)}</b><span>Stars on your repos</span></div><div class="stat"><b>${fmt(D.oss.forksOwned)}</b><span>Forks of your work</span></div></div>
+        ${D.oss.answers ? `<p class="fine">${fmt(D.oss.answers)} DISCUSSION ${D.oss.answers === 1 ? 'ANSWER' : 'ANSWERS'} ACCEPTED AS THE SOLUTION.</p>` : ''}`
+    },
+    {
+      // Only for snapshots that know which repos were founded (schema 3+).
+      requires: () => Boolean(D.founded),
+      name: 'New construction',
+      mark: true,
+      shot: () => ({ pos: v3(-20, 96, 92), target: v3(2, 0, -2), drift: 0.4 }),
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
+        <h2>New <span class="hl">construction</span></h2>
+        <div class="big" data-count="${S.founded}">${S.founded}</div>
+        <p class="big-label">${S.founded === 1 ? 'Repo' : 'Repos'} founded in ${D.year}</p>
+        <p class="lead">${D.founded.repos.length ? 'Every day you broke ground is lit up in gold.' : S.founded ? 'All of them behind closed doors this year.' : 'No new ground broken this year. You built on what you had.'}${D.landmark ? ` Your landmark: <strong class="hl">${esc(D.landmark.name)}</strong>, ${fmt(D.landmark.stars)} stars.` : ''}</p>`,
+      widget: () => {
+        const lines = D.commitSample.lines;
+        const permits = [...D.founded.repos].sort((a, b) => b.stars - a.stars || a.date.localeCompare(b.date)).slice(0, 5);
+        return `<div class="panel-tag">// BUILDING PERMITS</div>
+          ${permits.length ? `<ol class="rank">${permits.map((r, i) => `<li><span class="n">0${i + 1}</span><span class="name" title="${esc(r.name)}">${esc(r.name)}${r.language ? ` · ${esc(r.language)}` : ''}</span><span class="v">★${fmt(r.stars)}</span></li>`).join('')}</ol>` : '<p class="fine">NO PUBLIC REPOS FOUNDED THIS YEAR.</p>'}
+          ${lines ? `<div class="stat-grid" style="margin-top:.625rem"><div class="stat"><b class="g">+${fmt(lines.additions)}</b><span>Lines added</span></div><div class="stat"><b class="rd">−${fmt(lines.deletions)}</b><span>Lines removed</span></div></div>
+          <p class="fine">FROM ${fmt(lines.commits)} SAMPLED COMMITS.</p>` : ''}`;
+      }
     },
     {
       name: 'The score',
-      shot: () => ({ pos: v3(44, 24, narrow() ? 78 : 50), target: v3(-4, 6, 0) }),
-      html: () => `<div class="panel-tag">// MISSION 07</div>
+      shot: () => ({ pos: v3(56, 26, narrow() ? 74 : 62), target: v3(-6, 20, -24), dolly: v3(-12, 0, 0) }),
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>The <span class="hl">score</span></h2>
         <div class="big" data-count="${S.mergeRate}" data-suffix="%">${S.mergeRate}%</div>
         <p class="big-label">Success rate on ${S.prs} pull requests</p>
-        <p class="lead">Plus <strong>${fmt(D.counts.commits)}</strong> commits and <strong>${D.counts.reviews}</strong> reviews of other people's PRs. The districts with your name in neon are up in the sky.</p>`,
-      widget: () => `<div class="panel-tag">// YOUR DISTRICTS</div><ol class="rank">${D.commitSample.topRepos.slice(0, 5).map(([repo, n], i) => `<li><span class="n">0${i + 1}</span><span class="name" title="${esc(repo)}">${esc(repo.split('/')[0].toLowerCase() === login ? repo.split('/')[1] : repo)}</span><span class="v">${n}</span></li>`).join('')}</ol>
+        <p class="lead">Plus <strong>${fmt(D.counts.commits)}</strong> commits and <strong>${D.counts.reviews}</strong> reviews of other people's PRs. Your top repos are up in the sky in neon.</p>
+        ${D.popularPr ? `<p class="fine">MOST TALKED-ABOUT PR: “${esc(D.popularPr.title)}” · ${fmt(D.popularPr.comments)} ${D.popularPr.comments === 1 ? 'COMMENT' : 'COMMENTS'} · ${esc(D.popularPr.repo)}</p>` : ''}`,
+      widget: () => `<div class="panel-tag">// TOP REPOS</div><ol class="rank">${D.commitSample.topRepos.slice(0, 5).map(([repo, n], i) => `<li><span class="n">0${i + 1}</span><span class="name" title="${esc(repo)}">${esc(repo.split('/')[0].toLowerCase() === login ? repo.split('/')[1] : repo)}</span><span class="v">${n}</span></li>`).join('')}</ol>
         <pre class="terminal"><span class="p">$</span> git log --format=%s | sort | uniq -c | sort -rn | head -3
 ${D.commitSample.topMessages.slice(0, 3).map(([msg, c]) => `${String(c).padStart(4)} ${esc(msg)}`).join('\n')}</pre>
         <p class="fine">${/initial commit/i.test(S.topMsg[0]) ? `“INITIAL COMMIT” ×${S.topMsg[1]}. YOU STARTED A LOT OF NEW JOBS.` : `TOP MESSAGE: “${esc(S.topMsg[0])}” ×${S.topMsg[1]}`}</p>`
@@ -839,18 +1008,18 @@ ${D.commitSample.topMessages.slice(0, 3).map(([msg, c]) => `${String(c).padStart
     {
       name: 'Rampage',
       focus: () => [streakStart, S.streakEnd],
-      shot: () => { const a = towerAt(Math.max(0, streakStart)), b = towerAt(S.streakEnd); const mid = a.clone().add(b).multiplyScalar(0.5); return { pos: v3(mid.x - 12, 18, mid.z + (narrow() ? 44 : 28)), target: v3(mid.x, 3, mid.z) }; },
-      html: () => `<div class="panel-tag">// MISSION 08</div>
+      shot: () => { const a = towerAt(Math.max(0, streakStart)), b = towerAt(S.streakEnd); const mid = a.clone().add(b).multiplyScalar(0.5); return { pos: v3(Math.max(-56, mid.x - 14), 52, mid.z + (narrow() ? 40 : 30)), target: v3(mid.x, 2, mid.z), dolly: v3(6, 0, 0) }; },
+      html: n => `<div class="panel-tag">// MISSION ${n}</div>
         <h2>Rampage: <span class="hl">${D.streak.longest} days</span> straight</h2>
         <div class="big" data-count="${D.streak.longest}" data-prefix="×">×${D.streak.longest}</div>
         <p class="big-label">Longest streak</p>
         <p class="lead">It ended on <strong>${esc(endLabel)}</strong>. That run is lit up in gold. ${D.streak.current ? `Current streak: <strong class="hl">${D.streak.current} days</strong> and counting.` : ''}</p>`,
       widget: () => `<div class="panel-tag">// RAMPAGE METER</div><div class="rampage">${Array.from({ length: Math.min(28, Math.max(14, D.streak.longest + 1)) }, (_, i) => `<i class="${i < D.streak.longest ? 'on' : ''}" style="--i:${i}"></i>`).join('')}</div>
-        <div class="stat-grid" style="margin-top:12px"><div class="stat"><b>${D.activeDays}</b><span>Active days</span></div><div class="stat"><b>${D.streak.current}</b><span>Current streak</span></div></div>`
+        <div class="stat-grid" style="margin-top:.75rem"><div class="stat"><b>${D.activeDays}</b><span>Active days</span></div><div class="stat"><b>${D.streak.current}</b><span>Current streak</span></div></div>`
     },
     {
       name: 'Mission passed',
-      shot: () => ({ pos: v3(0, 42, narrow() ? 132 : 100), target: v3(0, 8, 0), orbit: true }),
+      shot: () => ({ pos: v3(0, narrow() ? 92 : 64, narrow() ? 104 : 74), target: v3(0, 6, 0), orbit: true }),
       html: () => `<div class="panel-tag">// ${D.year} COMPLETE</div>
         <p class="persona-class">Class: ${esc(S.persona.cls)}</p>
         <h2><span class="hl">${esc(S.persona.title)}</span></h2>
@@ -858,10 +1027,10 @@ ${D.commitSample.topMessages.slice(0, 3).map(([msg, c]) => `${String(c).padStart
         <div class="chips"><span class="chip">${esc(S.languages[0]?.name || '')} main</span><span class="chip">Peak ${String(S.peakHour).padStart(2, '0')}:00</span><span class="chip">${S.extRepos} crew jobs</span><span class="chip">${S.humanPct}% human</span></div>
         <div class="cta-row"><button class="cp-btn" data-action="share">Save card</button><button class="cp-btn ghost" data-action="explore">Free roam</button><button class="cp-btn ghost" data-action="replay">Replay</button></div>`,
       widget: () => `<div class="panel-tag">// FINAL STATS</div>
-        <div class="stat-grid"><div class="stat"><b>${fmt(D.total)}</b><span>Contributions</span></div><div class="stat"><b>${fmt(D.counts.commits)}</b><span>Commits</span></div><div class="stat"><b>${S.prs}</b><span>Pull requests</span></div><div class="stat"><b>${D.counts.reviews}</b><span>Reviews given</span></div><div class="stat"><b>${S.agentPrs}</b><span>Agent PRs</span></div><div class="stat"><b>${D.streak.longest}D</b><span>Best streak</span></div></div>
+        <div class="stat-grid"><div class="stat"><b>${fmt(D.total)}</b><span>Contributions</span></div><div class="stat"><b>${fmt(D.counts.commits)}</b><span>Commits</span></div><div class="stat"><b>${S.prs}</b><span>Pull requests</span></div><div class="stat"><b>${D.counts.reviews}</b><span>Reviews given</span></div><div class="stat"><b>${S.agentPrs}</b><span>Agent PRs</span></div><div class="stat"><b>${D.streak.longest}D</b><span>Best streak</span></div>${D.founded ? `<div class="stat"><b>${S.founded}</b><span>Repos founded</span></div>` : ''}${D.commitSample.lines ? `<div class="stat"><b class="g">+${fmt(D.commitSample.lines.additions)}</b><span>Lines added</span></div>` : ''}</div>
         <p class="fine">PUBLIC GITHUB ACTIVITY · SNAPSHOT ${new Date(D.generatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase()}</p>`
     }
-  ];
+  ].filter(ch => !ch.requires || ch.requires());
 }
 
 function countUp(el) {
@@ -905,13 +1074,14 @@ function showChapter(i, { passed = false } = {}) {
   state.chapter = ch;
   const panel = $('#chapter');
   const widget = $('#widget');
-  panel.innerHTML = ch.html();
+  panel.innerHTML = ch.html(String(i).padStart(2, '0'));
   widget.innerHTML = ch.widget ? ch.widget() : '';
   [panel, widget].forEach(el => { el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter'); });
   $('#stage').scrollTop = 0;
   $$('#chapter [data-count]').forEach(countUp);
   $$('#chapter [data-action], #widget [data-action]').forEach(btn => btn.addEventListener('click', () => handleAction(btn.dataset.action, btn)));
   mountForms(panel);
+  requestAnimationFrame(updateScrollHints);
   $('#chapter-count').textContent = `${String(i + 1).padStart(2, '0')} / ${String(CHAPTERS.length).padStart(2, '0')}`;
   $('#prev').disabled = i === 0;
   $('#next').disabled = i === CHAPTERS.length - 1;
@@ -920,10 +1090,12 @@ function showChapter(i, { passed = false } = {}) {
   if (webgl) {
     const range = ch.focus ? ch.focus() : [-10, -10];
     towerMat.uniforms.uRange.value.set(range[0], range[1]);
-    state.dimTarget = ch.focus ? 1 : 0;
+    towerMat.uniforms.uMark.value = ch.mark ? 1 : 0;
+    state.dimTarget = ch.focus || ch.mark ? 1 : 0;
     state.beamTarget = ch.beam ? 1 : 0;
     if (ch.beam) { const p = towerAt(ch.beam()); beam.position.x = p.x; beam.position.z = p.z; }
-    state.objective = ch.focus ? towerAt(Math.round((range[0] + range[1]) / 2)) : null;
+    const marked = ch.mark ? D.calendar.findIndex(c => D.founded?.repos.some(r => r.date === c.date)) : -1;
+    state.objective = ch.focus ? towerAt(Math.round((range[0] + range[1]) / 2)) : marked >= 0 ? towerAt(marked) : null;
     state.shot = ch.shot();
     flyTo(state.shot);
     state.glitch = reduced ? 0 : 1;
@@ -960,6 +1132,7 @@ function setExplore(on) {
   if (on) {
     setPlaying(false);
     towerMat.uniforms.uRange.value.set(-10, -10);
+    towerMat.uniforms.uMark.value = 0;
     state.dimTarget = 0;
     state.beamTarget = 0;
     state.objective = null;
@@ -972,7 +1145,7 @@ function setExplore(on) {
 }
 
 function handleAction(action, trigger) {
-  if (action === 'start') { go(1); setPlaying(true); }
+  if (action === 'start') { go(1); setPlaying(true); syncTourMusic(); }
   if (action === 'explore') setExplore(true);
   if (action === 'replay') go(0);
   if (action === 'share') openShare(trigger);
@@ -992,6 +1165,10 @@ function buildDashboard() {
     <div class="stat"><b>${num(D.ai.agentPrs)}</b><span>Agent PRs</span></div>
     <div class="stat"><b>${S.extRepos}</b><span>External repos</span></div>
     <div class="stat"><b>${fmt(D.oss.starsOwned)}</b><span>Stars earned</span></div>
+    ${D.founded ? `<div class="stat"><b>${S.founded}</b><span>Repos founded</span></div>` : ''}
+    ${D.commitSample.lines ? `<div class="stat"><b>+${fmt(D.commitSample.lines.additions)}</b><span>Lines added (sample)</span></div>` : ''}
+    ${D.user.orgCount ? `<div class="stat"><b>${D.user.orgCount}</b><span>Public orgs</span></div>` : ''}
+    ${D.oss.answers ? `<div class="stat"><b>${D.oss.answers}</b><span>Answers accepted</span></div>` : ''}
     <div class="wide"><p class="w-title"><span>Monthly</span></p>${monthBars()}</div>`;
 }
 
@@ -1031,7 +1208,7 @@ function drawMinimap() {
   for (let g = -300; g <= 300; g += 30) {
     const [a1, b1] = map(g, -300), [a2, b2] = map(g, 300);
     mini.beginPath(); mini.moveTo(a1, b1); mini.lineTo(a2, b2); mini.stroke();
-    const [c1, d1] = map(-300, g), [c2, d2] = map(300, g);
+    const [c1, d1] = map(-300, g + BLOCK / 2), [c2, d2] = map(300, g + BLOCK / 2);
     mini.beginPath(); mini.moveTo(c1, d1); mini.lineTo(c2, d2); mini.stroke();
   }
   mini.fillStyle = '#1d2533';
@@ -1072,12 +1249,22 @@ const pointer = new THREE.Vector2();
 const carMatrix = new THREE.Matrix4();
 const carQuat = new THREE.Quaternion();
 const yAxis = new THREE.Vector3(0, 1, 0);
+const dollyOffset = new THREE.Vector3();
+const carPos = new THREE.Vector3();
+const fadeScale = new THREE.Vector3();
+const noTurn = new THREE.Quaternion();
+const quarterTurn = new THREE.Quaternion().setFromAxisAngle(yAxis, Math.PI / 2);
+// Vehicles shrink away as they pass the camera; up close their HDR lights would bloom into a white blob.
+const nearFade = (p, near, far) => fadeScale.setScalar(Math.min(1, Math.max(0, (p.distanceTo(camera.position) - near) / (far - near))));
+// Street traffic fades out over a few units as it reaches the pedestrian plaza.
+const outsidePlaza = p => Math.min(1, Math.max(0, Math.max(Math.abs(p.x) - CORE.x, CORE.z + 2.5 - p.z, p.z - PLAZA_Z) / 6));
 let hoverIndex = -1;
 let frame = 0;
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.05, clock.getDelta());
+  const rawDt = clock.getDelta();
+  const dt = Math.min(0.05, rawDt);
   const time = clock.elapsedTime;
   frame++;
   [skyMat, streetMat, towerMat, cityMat, beam.material, beacons.material, rain.material].forEach(mat => { mat.uniforms.uTime.value = time; });
@@ -1096,10 +1283,18 @@ function animate() {
     const x = Math.cos(a) * c.rx, z = Math.sin(a) * c.rz + c.cz;
     const tx = -Math.sin(a) * c.rx * Math.sign(c.speed), tz = Math.cos(a) * c.rz * Math.sign(c.speed);
     carQuat.setFromAxisAngle(yAxis, Math.atan2(-tz, tx));
-    carMatrix.compose(new THREE.Vector3(x, c.y + Math.sin(time * 0.7 + i) * 0.6, z), carQuat, new THREE.Vector3(1, 1, 1));
+    carPos.set(x, c.y + Math.sin(time * 0.7 + i) * 0.6, z);
+    carMatrix.compose(carPos, carQuat, nearFade(carPos, 8, 18));
     cars.setMatrixAt(i, carMatrix);
   });
   cars.instanceMatrix.needsUpdate = true;
+  trafficData.forEach((c, i) => {
+    const along = (((c.offset + time * c.speed) % 360) - 180) * c.dir;
+    if (c.alongZ) carPos.set(c.line, 0.45, along); else carPos.set(along, 0.45, c.line);
+    carMatrix.compose(carPos, c.alongZ ? noTurn : quarterTurn, nearFade(carPos, 3, 9).multiplyScalar(outsidePlaza(carPos)));
+    traffic.setMatrixAt(i, carMatrix);
+  });
+  traffic.instanceMatrix.needsUpdate = true;
   lights.forEach(l => { l.rotation.z = Math.sin(time * 0.25 + l.userData.phase) * 0.45; l.rotation.x = Math.cos(time * 0.2 + l.userData.phase) * 0.3 - 0.1; });
   holos.forEach(h => {
     if (!h.userData.fixed) h.lookAt(camera.position.x, h.position.y, camera.position.z);
@@ -1114,24 +1309,31 @@ function animate() {
     cam.t = Math.min(1, cam.t + dt / cam.dur);
     const k = ease(cam.t);
     camera.position.lerpVectors(cam.fromPos, cam.toPos, k);
+    camera.position.y += cam.lift * Math.sin(Math.PI * k);
     cam.target.lerpVectors(cam.fromTgt, cam.toTgt, k);
     camera.lookAt(cam.target);
   } else if (reduced) {
     camera.lookAt(cam.target);
   } else {
+    // After arriving, dolly shots keep cruising (easing to a stop after ~12 s); the others sway gently or orbit.
+    cam.idle += dt;
+    const travel = 1 - Math.pow(1 - Math.min(cam.idle / 12, 1), 2);
+    const move = cam.dolly ? dollyOffset.copy(cam.dolly).multiplyScalar(travel) : dollyOffset.set(0, 0, 0);
+    cam.target.copy(cam.toTgt).add(move);
     if (cam.orbit) {
       const r = Math.hypot(cam.toPos.x - cam.toTgt.x, cam.toPos.z - cam.toTgt.z);
-      const a = Math.atan2(cam.toPos.x - cam.toTgt.x, cam.toPos.z - cam.toTgt.z) + time * 0.05;
+      const a = Math.atan2(cam.toPos.x - cam.toTgt.x, cam.toPos.z - cam.toTgt.z) + cam.idle * 0.05;
       camera.position.set(cam.toTgt.x + Math.sin(a) * r, cam.toPos.y, cam.toTgt.z + Math.cos(a) * r);
     } else {
-      const amp = cam.drift ?? 1;
-      camera.position.set(cam.toPos.x + Math.sin(time * 0.17) * 2.2 * amp, cam.toPos.y + Math.sin(time * 0.23) * 0.8 * amp, cam.toPos.z + Math.cos(time * 0.13) * 1.6 * amp);
+      const amp = cam.drift ?? 1, s = cam.idle;
+      camera.position.set(cam.toPos.x + move.x + Math.sin(s * 0.17) * 2.2 * amp, cam.toPos.y + move.y + Math.sin(s * 0.23) * 0.8 * amp, cam.toPos.z + move.z + Math.sin(s * 0.13) * 1.6 * amp);
     }
     camera.lookAt(cam.target);
   }
 
   if (state.playing && !state.exploring) {
-    state.elapsed += dt * 1000;
+    // Real time (not the clamped animation step), so slow devices stay in sync with the music.
+    state.elapsed += Math.min(rawDt, 0.5) * 1000;
     if (state.elapsed >= CHAPTER_MS) {
       if (state.index < CHAPTERS.length - 1) go(state.index + 1, { passed: true });
       else setPlaying(false);
@@ -1315,6 +1517,47 @@ function downloadCard() {
   }
 }
 
+/* ---------- Soundtrack ---------- */
+// Music is on by default. Browsers only allow audio after a user gesture, so until then the button is "armed" and the
+// first click, tap or key press anywhere starts the lobby loop. Muting is remembered.
+const music = createMusic();
+const MUSIC_PREF = 'rewind:music';
+const musicWanted = () => $('#music')?.getAttribute('aria-pressed') === 'true';
+
+function showMusic(on) {
+  const btn = $('#music');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', String(on));
+  btn.classList.toggle('armed', on && !music.running);
+  btn.title = !on ? 'Music off (M)' : music.running ? 'Music on (M)' : 'Music on: click anywhere to start the sound (M)';
+}
+
+async function setMusic(on, { fromButton = false } = {}) {
+  if (!$('#music')) return;
+  if (fromButton) { try { localStorage.setItem(MUSIC_PREF, on ? 'on' : 'off'); } catch { /* storage unavailable */ } }
+  showMusic(on);
+  if (!on) { music.stop(); return; }
+  await music.start({ fromButton }).catch(() => false);
+  if (musicWanted()) showMusic(true);
+}
+
+function armMusic() {
+  const events = ['pointerdown', 'keydown', 'touchend'];
+  const unlock = e => {
+    if (music.running || !musicWanted() || e.target?.closest?.('#music') || /^(m|M|Escape)$/.test(e.key || '')) return;
+    setMusic(true).then(() => { if (music.running) events.forEach(type => removeEventListener(type, unlock, true)); });
+  };
+  events.forEach(type => addEventListener(type, unlock, true));
+}
+
+// Starting the tour moves the music into the tour arrangement on the next bar line, and the mission clock waits for that
+// downbeat, so every mission change lands on the beat.
+function syncTourMusic() {
+  if (!musicWanted()) return;
+  state.elapsed = -music.cue(Math.max(0, state.index - 1) * MISSION_BARS) * 1000;
+  if (!music.running) setMusic(true);
+}
+
 /* ---------- Player dialog, phone layout ---------- */
 function openPlayer(trigger) {
   state.returnFocus = trigger || document.activeElement;
@@ -1328,6 +1571,14 @@ function openPlayer(trigger) {
 function setIntel(visible) {
   document.body.classList.toggle('intel-hidden', !visible);
   $('#intel-toggle').setAttribute('aria-pressed', String(visible));
+  updateScrollHints();
+}
+
+function updateScrollHints() {
+  $$('#chapter, #widget, #stage').forEach(el => {
+    const scrolls = /auto|scroll/.test(getComputedStyle(el).overflowY);
+    el.classList.toggle('has-more', scrolls && el.scrollHeight - el.clientHeight - el.scrollTop > 4);
+  });
 }
 
 function updateRotatePrompt() {
@@ -1355,14 +1606,16 @@ async function main() {
   $('#stay-portrait').addEventListener('click', () => { try { sessionStorage.setItem('rewind:portrait', '1'); } catch { /* storage unavailable */ } updateRotatePrompt(); });
   $('#player-close').addEventListener('click', () => $('#player').close());
   setLoader('Jacking in…', 6, demo ? 'DEMO UPLINK' : `TARGET @${login.toUpperCase()} · ${year}`);
-  await loadConfig();
+  const configLoaded = loadConfig();
   if (!demo) $('#loader-cancel').hidden = false;
   try {
-    D = await acquireData();
+    D = await acquireData(configLoaded);
   } catch (error) {
+    await configLoaded;
     showMissing(error);
     return;
   }
+  await configLoaded;
   $('#loader-cancel').hidden = true;
   if (!D.calendar?.length) { showMissing(new Error(`No contribution data for @${login} in ${year}.`)); return; }
   login = D.user.login.toLowerCase();
@@ -1392,8 +1645,10 @@ async function main() {
   });
   buildDashboard();
   renderHudStatus();
-  setIntel(!phoneQuery.matches);
+  setIntel(true);
   $('#intel-toggle').addEventListener('click', () => setIntel(document.body.classList.contains('intel-hidden')));
+  $$('#chapter, #widget, #stage').forEach(el => el.addEventListener('scroll', updateScrollHints, { passive: true }));
+  addEventListener('resize', updateScrollHints);
   $('#user-chip').addEventListener('click', e => openPlayer(e.currentTarget));
 
   $('#prev').addEventListener('click', () => { setPlaying(false); go(state.index - 1); });
@@ -1403,7 +1658,18 @@ async function main() {
     if (!state.playing && state.index === CHAPTERS.length - 1) go(0);
     if (!state.playing && state.index === 0) { go(1); }
     setPlaying(!state.playing);
+    if (state.playing) syncTourMusic();
   });
+  if (music.supported) {
+    let pref = null;
+    try { pref = localStorage.getItem(MUSIC_PREF); } catch { /* storage unavailable */ }
+    showMusic(pref !== 'off');
+    if (pref !== 'off') {
+      armMusic();
+      if (navigator.getAutoplayPolicy?.('audiocontext') === 'allowed') setMusic(true);
+    }
+    $('#music').addEventListener('click', () => setMusic(!musicWanted(), { fromButton: true }));
+  } else $('#music').remove();
   $('#explore-toggle').addEventListener('click', () => setExplore(!state.exploring));
   $('#explore-close').addEventListener('click', () => setExplore(false));
   $('#open-share').addEventListener('click', e => openShare(e.currentTarget));
@@ -1422,17 +1688,18 @@ async function main() {
     if ($('#share').open || $('#player').open || e.target.closest('input, textarea, select')) return;
     if (e.key === 'ArrowRight') { setPlaying(false); go(state.index + 1, { passed: true }); }
     else if (e.key === 'ArrowLeft') { setPlaying(false); go(state.index - 1); }
-    else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setPlaying(!state.playing); }
+    else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setPlaying(!state.playing); if (state.playing) syncTourMusic(); }
+    else if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) setMusic(!musicWanted(), { fromButton: true });
     else if (e.key === 'Escape' && state.exploring) setExplore(false);
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) setPlaying(false); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) setPlaying(false); music.setHidden(document.hidden); });
 
   showChapter(0);
   if (webgl) {
-    camera.position.set(0, 3, 200);
-    cam.target.set(0, 16, -60);
+    camera.position.set(0, 3, 210);
+    cam.target.set(0, 15, -30);
     camera.lookAt(cam.target);
-    flyTo(CHAPTERS[0].shot());
+    flyTo({ ...CHAPTERS[0].shot(), lift: 0 });
     cam.dur = 4.5;
     setTimeout(() => { cam.dur = 2.6; }, 4600);
     animate();

@@ -22,7 +22,8 @@ export async function authLogin(req, ctx, deps = defaultDeps()) {
   return redirect(url.toString(), { 'Set-Cookie': stateCookie(nonce) });
 }
 
-// GET /api/auth/callback: build (or delete) the signed-in user's snapshot, then discard their token.
+// GET /api/auth/callback: exchange the code, then redirect to the city page right away. Building the snapshot
+// (two heavy GraphQL queries) continues in the background; the city page waits for it via /api/rewind.
 export async function authCallback(req, ctx, deps = defaultDeps()) {
   const { cfg, store } = deps;
   const now = deps.now();
@@ -40,19 +41,33 @@ export async function authCallback(req, ctx, deps = defaultDeps()) {
     token = await deps.exchangeCode(code, callbackUrl(req, cfg));
     const login = await deps.viewerLogin(token);
     if (payload.a === 'delete') {
+      await deps.builds.settle(login);
       await store.deleteSnapshots(login);
       await store.putSnapshot(login, OPT_OUT_KEY, { optedOutAt: now.toISOString() });
       return done('/?deleted=1');
     }
     const year = parseYear(payload.y, now) ?? now.getUTCFullYear();
-    const { data } = await deps.build(token, login, year, { now, source: 'github-login', claimed: now.toISOString() });
-    await store.deleteSnapshot(login, OPT_OUT_KEY);
-    await store.putSnapshot(login, year, data);
-    return done(`/u/${encodeURIComponent(data.user.login)}/${year}?claimed=1`);
+    deps.builds.start(login, year, claimedBuild(deps, token, login, year, now)).catch(error => ctx.error?.(error));
+    token = null; // the background build owns the token now and revokes it
+    return done(`/u/${encodeURIComponent(login)}/${year}?claimed=1`);
   } catch (error) {
     ctx.error?.(error);
     return done(`/?error=${error.code === 'auth' ? 'auth' : 'build'}`);
   } finally {
     if (token) await deps.revokeToken(token);
   }
+}
+
+// Builds and stores the signed-in user's snapshot. The token is revoked as soon as the GitHub queries finish.
+function claimedBuild(deps, token, login, year, now) {
+  return async () => {
+    let data;
+    try {
+      ({ data } = await deps.build(token, login, year, { now, source: 'github-login', claimed: now.toISOString() }));
+    } finally {
+      deps.revokeToken(token); // best effort and never rejects, so storing doesn't wait for it
+    }
+    await Promise.all([deps.store.deleteSnapshot(login, OPT_OUT_KEY), deps.store.putSnapshot(login, year, data)]);
+    return data;
+  };
 }
