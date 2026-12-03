@@ -1788,6 +1788,8 @@ const ME_KEY = 'rewind:me';
 const share = { format: 'gif', files: {}, job: null };
 
 const shareUrl = () => (demo ? `${location.origin}/` : `${location.origin}${cityPath(D.user.login, D.year)}`);
+// Social posts link to the main site, where readers build their own city.
+const SITE_URL = 'https://commit-city.azurewebsites.net';
 const shareFileName = () => `${D.user.login}-commit-city-${D.year}-${SHARE_FORMATS[share.format].file}`;
 const currentCard = () => { const f = share.files[share.format]; return f?.angle === cardAngle.index ? f.blob : null; };
 const cardFile = blob => new File([blob], shareFileName(), { type: blob.type });
@@ -1796,12 +1798,24 @@ function isMyCity() {
 }
 
 // The post that goes with the card. Not shown: the social buttons fill it in (or copy it) for the user.
-const postTitle = () => (demo ? 'Commit City: your GitHub year as a neon city you can walk through' : `${isMyCity() ? 'My' : `${D.user.login}'s`} ${D.year} on GitHub, rebuilt as a neon Commit City`);
+// Kept under X's 280 characters (X counts any link as 23). No @handles: on X they would tag someone else.
+const CTA = `Build your own Commit City 👉 ${SITE_URL}`;
+const TAGS = '#CommitCity #GitHubRewind #azurekid';
+const yearLabel = () => (D.partialYear ? `${D.year} so far` : String(D.year));
+function postTitle() {
+  if (demo) return 'What if your GitHub year was a neon cyberpunk city you could walk through?';
+  return isMyCity() ? `I turned my ${yearLabel()} on GitHub into a neon city` : `${D.user.login}'s ${yearLabel()} on GitHub, rebuilt as a neon city`;
+}
 function postText() {
-  const tags = '#CommitCity #GitHubRewind #azurekid';
-  if (demo) return `Turn your GitHub year into a neon Commit City you can walk through: every tower is a day of commits 🌆\n\nBuild your Commit City: ${shareUrl()}\n\n${tags}`;
-  const stats = `${fmt(D.total)} contributions · ${D.activeDays} active days · ${D.streak.longest}-day streak`;
-  return `${postTitle()} 🌆\n${stats}.\n\nWalk the streets and build your own Commit City: ${shareUrl()}\n\n${tags}`;
+  if (demo) {
+    return `🌆 What if your GitHub year was a cyberpunk city?\n\nEvery day you commit raises a neon tower. Every month becomes a district. The rain mirrors it all.\n\n${CTA}\n\n${TAGS}`;
+  }
+  const towers = `${fmt(D.activeDays)} neon ${D.activeDays === 1 ? 'tower' : 'towers'}`;
+  const stats = `${fmt(D.total)} contributions, ${towers} and a ${D.streak.longest}-day streak`;
+  if (isMyCity()) {
+    return `🌆 I turned my ${yearLabel()} on GitHub into a city.\n\n${stats}. Class: ${S.persona.cls} ⚡\n\nHow tall is your skyline? ${CTA}\n\n${TAGS}`;
+  }
+  return `🌆 Just walked through ${D.user.login}'s ${yearLabel()} on GitHub as a neon city.\n\n${stats}.\n\nYour turn 👀 ${CTA}\n\n${TAGS}`;
 }
 
 // Sites that take a prefilled post. Facebook only takes the link; Reddit a link and a title.
@@ -1810,8 +1824,8 @@ const SOCIAL = {
   linkedin: { name: 'LinkedIn', url: text => `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(text)}` },
   bluesky: { name: 'Bluesky', url: text => `https://bsky.app/intent/compose?text=${encodeURIComponent(text)}` },
   threads: { name: 'Threads', url: text => `https://www.threads.net/intent/post?text=${encodeURIComponent(text)}` },
-  facebook: { name: 'Facebook', url: () => `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl())}`, noText: true },
-  reddit: { name: 'Reddit', url: () => `https://www.reddit.com/submit?url=${encodeURIComponent(shareUrl())}&title=${encodeURIComponent(postTitle())}`, noText: true },
+  facebook: { name: 'Facebook', url: () => `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(SITE_URL)}`, noText: true },
+  reddit: { name: 'Reddit', url: () => `https://www.reddit.com/submit?url=${encodeURIComponent(SITE_URL)}&title=${encodeURIComponent(postTitle())}`, noText: true },
   whatsapp: { name: 'WhatsApp', url: text => `https://wa.me/?text=${encodeURIComponent(text)}` }
 };
 const touchDevice = matchMedia('(pointer: coarse)').matches;
