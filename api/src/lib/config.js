@@ -22,9 +22,9 @@ export function getConfig(env = process.env) {
     sessionSecret: env.SESSION_SECRET || '',
     storageConnectionString: env.STORAGE_CONNECTION_STRING || '',
     localDataDir: env.LOCAL_DATA_DIR || '.data',
-    // Off by default: visitors can open cities that were already built, but only a signed-in owner builds or refreshes one
-    // (with their own GitHub token), so lookups can never spend the server's GitHub rate limit.
-    anonymousBuilds: env.ANONYMOUS_BUILDS === 'true',
+    // On unless ANONYMOUS_BUILDS=false: visitors can build any public profile with the server token. With false, they only
+    // open cities that were already built and only a signed-in owner builds one, so lookups never spend the server's quota.
+    anonymousBuilds: env.ANONYMOUS_BUILDS !== 'false',
     turnstileSiteKey: env.TURNSTILE_SITE_KEY || '',
     turnstileSecretKey: env.TURNSTILE_SECRET_KEY || '',
     anonBuildsPerIpPerHour: int(env.ANON_BUILDS_PER_IP_PER_HOUR, 10),

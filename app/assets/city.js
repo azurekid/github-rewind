@@ -2055,11 +2055,12 @@ async function main() {
   } catch (error) {
     await configLoaded;
     showMissing(error);
+    showBackdrop();
     return;
   }
   await configLoaded;
   $('#loader-cancel').hidden = true;
-  if (!D.calendar?.length) { showMissing(new Error(`No contribution data for @${login} in ${year}.`)); return; }
+  if (!D.calendar?.length) { showMissing(new Error(`No contribution data for @${login} in ${year}.`)); showBackdrop(); return; }
   login = D.user.login.toLowerCase();
   S = derive(D);
   setLoader('Decrypting shard…', 60, `SHARD ${login.toUpperCase()}-${year} DECRYPTED · ${fmt(D.total)} RECORDS`);
@@ -2154,6 +2155,27 @@ async function main() {
   else if (NOTICES[notice]) toast(NOTICES[notice], notice === 'deleted' ? 'ok' : 'warn');
   if (params.has('claimed') || params.has('deleted') || params.has('error')) history.replaceState(null, '', location.pathname);
   setTimeout(() => $('#loader').classList.add('done'), 450);
+}
+
+// Behind an error panel ("City not built yet", "Player not found"), the demo city plays the starter screen's slow drift
+// across the wet plaza, so the page never sits on a black screen.
+async function showBackdrop() {
+  try {
+    const res = await fetch(DEMO.url);
+    if (!res.ok) return;
+    D = await res.json();
+    S = derive(D);
+    buildScene(D, S);
+  } catch (e) {
+    console.warn('Backdrop unavailable', e);
+    return;
+  }
+  camera.position.set(0, 3, 210);
+  cam.target.set(0, 15, -30);
+  camera.lookAt(cam.target);
+  flyTo({ pos: v3(0, 4.2, narrow() ? 168 : 128), target: v3(0, 0, -20), drift: 0.5, dolly: v3(0, 0.4, -8), lift: 0 });
+  cam.dur = 4.5;
+  animate();
 }
 
 main();

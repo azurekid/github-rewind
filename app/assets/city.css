@@ -286,6 +286,7 @@ dialog#share { width: min(78rem, calc(100vw - 2rem)); }
 .toast[data-tone="ok"] { border-left-color: var(--g); }
 .toast[data-tone="warn"] { border-left-color: var(--r); }
 .toast[hidden] { display: none; }
+.hud-top[hidden], .hud-bottom[hidden], .stage[hidden] { display: none; }
 .loader-challenge { min-height: 4.0625rem; }
 .loader-challenge[hidden] { display: none; }
 

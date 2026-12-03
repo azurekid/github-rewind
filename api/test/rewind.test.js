@@ -12,7 +12,7 @@ const NOW = new Date('2026-06-01T12:00:00Z');
 function makeDeps(env = {}, overrides = {}) {
   const builds = [];
   const deps = {
-    cfg: getConfig({ ANONYMOUS_BUILDS: 'true', GITHUB_TOKEN: 'server', SESSION_SECRET: 's', ANON_BUILDS_PER_IP_PER_HOUR: '2', ...env }),
+    cfg: getConfig({ GITHUB_TOKEN: 'server', SESSION_SECRET: 's', ANON_BUILDS_PER_IP_PER_HOUR: '2', ...env }),
     store: new MemoryStore(),
     now: () => NOW,
     getServerToken: async () => 'server',
@@ -132,8 +132,8 @@ test('an anonymous build that finishes after an opt-out is not stored', async ()
   assert.equal(await deps.store.getSnapshot('leaving', 2026), null);
 });
 
-test('by default visitors only open cities that were already built, and never trigger a GitHub build', async () => {
-  const { deps, builds } = makeDeps({ ANONYMOUS_BUILDS: '' });
+test('with ANONYMOUS_BUILDS=false visitors only open cities that were already built, and never trigger a GitHub build', async () => {
+  const { deps, builds } = makeDeps({ ANONYMOUS_BUILDS: 'false' });
   const missing = await getRewind(req('newcomer', 2026), {}, deps);
   assert.equal(missing.status, 404);
   assert.equal(missing.jsonBody.error, 'not-built');
