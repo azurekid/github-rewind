@@ -29,10 +29,11 @@ export function parseCookies(header = '') {
 }
 
 export function clientIp(req) {
-  const h = name => req.headers.get(name) || '';
-  const raw = h('x-azure-clientip') || h('x-client-ip') || h('x-forwarded-for').split(',')[0] || 'unknown';
-  // Strip the port SWA sometimes appends (IPv4 "1.2.3.4:5678"; IPv6 stays intact).
-  return raw.trim().replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, '$1');
+  // App Service's front end appends the real client address as the last hop; earlier entries are client-controlled.
+  const hops = (req.headers.get('x-forwarded-for') || '').split(',');
+  const raw = hops[hops.length - 1].trim() || 'unknown';
+  // Strip the port the front end appends ("1.2.3.4:5678", "[2001:db8::1]:5678"); bare IPv6 stays intact.
+  return raw.replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, '$1').replace(/^\[([^\]]+)\](?::\d+)?$/, '$1');
 }
 
 // IPs are only ever stored hashed and salted.

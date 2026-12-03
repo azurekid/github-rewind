@@ -5,9 +5,9 @@ A year-in-review for developers, rendered as a 3D cyberpunk city. Every day you 
 ## Architecture
 
 ```
-Browser (app/)  ──►  Azure Static Web App
+Browser (app/)  ──►  Azure App Service (Linux, Node)   https://github-rewind.azurewebsites.net
                      ├─ static site: index.html, assets/city.{js,css}  (Three.js, WebGL)
-                     └─ managed Functions (api/)
+                     └─ API (api/server.js)
                          ├─ GET /api/rewind/{login}/{year}   cached snapshot, or build one
                          ├─ GET /api/auth/login | callback   "Sign in with GitHub" (GitHub App)
                          └─ GET /api/config                  feature flags for the frontend
@@ -31,25 +31,38 @@ Anonymous builds are additionally protected by a per-IP limit (hashed IPs), a gl
 
 | Path | Contents |
 | --- | --- |
-| `app/` | Static site, `staticwebapp.config.json` (SPA rewrites, CSP), demo snapshot |
-| `api/` | Azure Functions (Node 20, v4 model): handlers, GraphQL snapshot builder, storage, tests |
-| `infra/main.bicep` | Static Web App (Free) + Storage account, wired via app settings |
-| `.github/workflows/deploy.yml` | Runs API tests, deploys to Static Web Apps, PR preview environments |
+| `app/` | Static site and demo snapshot |
+| `api/` | Node server (`server.js`: static files, SPA rewrites, CSP, `/api/*` routing), handlers, GraphQL snapshot builder, storage, tests |
+| `infra/main.bicep` | App Service plan + web app (Linux, Node 22) + Storage account, wired via app settings |
+| `.github/workflows/deploy.yml` | Runs API tests; on `main`, packages `api/` + `app/` and deploys to App Service |
 
-## 1. Create the GitHub App
+## Why App Service, and the site URL
 
-GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App**:
+The site runs on an Azure **App Service** web app because its default hostname is `https://<name>.azurewebsites.net`, where you pick `<name>`. Static Web Apps always generate a random `*.azurestaticapps.net` hostname, and Storage static websites and Functions can't serve the site and API from one chosen, short hostname without extra work.
 
-- **Callback URL:** `https://<your-site>/api/auth/callback` (add `http://localhost:4280/api/auth/callback` for local development).
-- **Expire user authorization tokens:** on. **Request user authorization during installation:** off.
-- **Webhook:** off.
-- **Permissions:** none. Leave all repository, organization and account permissions at *No access*. The app only reads public profile data and contribution counts.
-- **Where can this GitHub App be installed:** *Any account*, so other people can sign in.
+- The default is `https://github-rewind.azurewebsites.net` (the Bicep `name` parameter). The name is global and first come, first served, so deploy soon. Check it with `dig +short <name>.azurewebsites.net`: no answer means it's free.
+- Create the app with Bicep (as below) or the Azure CLI. The portal turns on "unique default hostnames" automatically, which would give you `<name>-<hash>.<region>.azurewebsites.net` instead.
+- `B1` (the default plan, roughly 13 USD/month, covered by an Azure sponsorship) keeps the app always on. Pass `appServiceSku=F1` for a free plan that sleeps when idle.
+- For a branded URL later, add a custom domain to the web app (Azure issues a free certificate) and pass `publicBaseUrl=https://your.domain`.
 
-Then:
+## 1. Register the GitHub App
 
-1. Generate a **client secret** and a **private key** (`.pem`).
-2. **Install** the app on your own account (any repository selection; it has no permissions). The installation ID is the number at the end of the installation's settings URL. Anonymous lookups use this installation's token.
+The GitHub App is registered and configured on GitHub; it is not a separate program to build in this repository. This repository contains the site and API that use the app. Create the registration under the GitHub account or organization that will own and maintain it:
+
+1. On GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**. For an organization-owned app, open that organization's **Settings → Developer settings → GitHub Apps** instead.
+2. Fill in the app form:
+   - **GitHub App name:** any available name, such as `GitHub Rewind`.
+   - **Homepage URL:** for initial setup, the GitHub repository URL; after deployment, change it to your site URL.
+   - **Webhook:** clear **Active**; no webhook URL or events are needed.
+   - **Permissions:** leave all repository, organization and account permissions at **No access**. No permission grants are required to read public profile and contribution data.
+   - **Subscribe to events:** select none.
+   - **Redirect URL:** initially set this to `http://localhost:4280/api/auth/callback` so you can test sign-in locally. This is where GitHub sends users after authorization. After deployment, change it to `https://<your-site>/api/auth/callback` using the `siteUrl` output from Azure. If GitHub lets you register multiple redirect URLs, you can keep both; otherwise switch this value when changing between local and deployed sign-in.
+   - Turn **Expire user authorization tokens** on and **Request user authorization (OAuth) during installation** off.
+   - Under **Where can this GitHub App be installed?**, choose **Any account** so users can authorize it.
+3. Click **Create GitHub App**. On the app's settings page, note the **App ID** and **Client ID**. Under **Client secrets**, generate a client secret. Under **Private keys**, generate and download a private key (`.pem`); keep it secret.
+4. Open the app's **Install App** page and install it on your own GitHub account. Choose any repository selection; the app has no repository permissions. Open the installation's settings page and copy the **installation ID** from the end of its URL.
+
+The **Client ID and client secret** enable the site's “Sign in with GitHub” flow. The **App ID, private key and installation ID** let the API mint short-lived installation tokens for anonymous lookups. Keep the private key and client secret out of source control; pass them to Azure as described below. Register the app before deploying Azure because the Bicep template requires these credentials. For local setup, use the same credentials in `api/.env` as listed in [Configuration](#configuration).
 
 ## 2. Deploy to Azure
 
@@ -62,12 +75,14 @@ az deployment group create --resource-group rg-github-rewind --template-file inf
                githubAppPrivateKey="$(base64 < your-app.private-key.pem | tr -d '\n')" \
                sessionSecret="$(openssl rand -base64 32)"
 
-# Deployment token for GitHub Actions
-az staticwebapp secrets list --name github-rewind --query properties.apiKey -o tsv \
-  | gh secret set AZURE_STATIC_WEB_APPS_API_TOKEN
+# Publish profile for GitHub Actions (stored as a repository secret)
+az webapp deployment list-publishing-profiles --resource-group rg-github-rewind --name github-rewind --xml \
+  | gh secret set AZURE_WEBAPP_PUBLISH_PROFILE
 ```
 
-Push to `main` and the workflow tests and deploys `app/` and `api/`. Set the GitHub App callback URL to the `siteUrl` output. With a custom domain, pass `publicBaseUrl=https://your.domain`.
+The first deployment creates an empty web app. Push to `main` (or re-run the workflow): it tests, then packages `api/` and `app/` and deploys them. If you changed the `name` parameter, also set a repository variable `AZURE_WEBAPP_NAME` to that name. The Bicep outputs `siteUrl` (for example `https://github-rewind.azurewebsites.net`) and `webAppName`.
+
+Then set the GitHub App Homepage URL and Redirect URL to the `siteUrl` output (the redirect is `<siteUrl>/api/auth/callback`). With a custom domain, pass `publicBaseUrl=https://your.domain` and use that domain instead.
 
 ## 3. Run locally
 
@@ -79,7 +94,7 @@ npm run dev             # http://localhost:4280
 npm test
 ```
 
-`npm run dev` serves `app/` with the same rewrites and CSP as Static Web Apps and routes `/api/*` to the handlers, so no Functions Core Tools are needed. Without `STORAGE_CONNECTION_STRING`, snapshots are stored in `api/.data/`. For anonymous lookups locally, set `GITHUB_TOKEN` to a fine-grained token with no extra permissions instead of the App credentials.
+`npm run dev` runs the same `server.js` as production: it serves `app/` with the same rewrites and CSP and routes `/api/*` to the handlers. Without `STORAGE_CONNECTION_STRING`, snapshots are stored in `api/.data/`. For anonymous lookups locally, set `GITHUB_TOKEN` to a fine-grained token with no extra permissions instead of the App credentials.
 
 ## Configuration
 
