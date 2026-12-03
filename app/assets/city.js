@@ -1970,8 +1970,15 @@ async function setMusic(on, { fromButton = false } = {}) {
   if (musicWanted()) showMusic(true);
 }
 
+// The music button and M. While the music is on but still waiting for the browser's first gesture ("armed"), the first
+// press starts it instead of switching it off.
+function toggleMusic() {
+  const waiting = musicWanted() && !music.running;
+  setMusic(waiting || !musicWanted(), { fromButton: true });
+}
+
 function armMusic() {
-  const events = ['pointerdown', 'keydown', 'touchend'];
+  const events = ['pointerdown', 'click', 'keydown', 'touchend'];
   const unlock = e => {
     if (music.running || !musicWanted() || e.target?.closest?.('#music') || /^(m|M|Escape)$/.test(e.key || '')) return;
     setMusic(true).then(() => { if (music.running) events.forEach(type => removeEventListener(type, unlock, true)); });
@@ -2100,7 +2107,7 @@ async function main() {
       armMusic();
       if (navigator.getAutoplayPolicy?.('audiocontext') === 'allowed') setMusic(true);
     }
-    $('#music').addEventListener('click', () => setMusic(!musicWanted(), { fromButton: true }));
+    $('#music').addEventListener('click', toggleMusic);
   } else $('#music').remove();
   $('#explore-toggle').addEventListener('click', () => setExplore(!state.exploring));
   $('#explore-close').addEventListener('click', () => setExplore(false));
@@ -2120,7 +2127,7 @@ async function main() {
     if (e.key === 'ArrowRight') { setPlaying(false); go(state.index + 1, { passed: true }); }
     else if (e.key === 'ArrowLeft') { setPlaying(false); go(state.index - 1); }
     else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setPlaying(!state.playing); if (state.playing) syncTourMusic(); }
-    else if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) setMusic(!musicWanted(), { fromButton: true });
+    else if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleMusic();
     else if (e.key === 'Escape' && state.exploring) setExplore(false);
   });
   document.addEventListener('visibilitychange', () => { if (document.hidden) setPlaying(false); music.setHidden(document.hidden); });
