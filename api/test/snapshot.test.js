@@ -4,10 +4,13 @@ import { buildSnapshot, yearRange, fetchRaw } from '../src/lib/snapshot.js';
 import { graphql } from '../src/lib/github.js';
 
 export function sampleQ1() {
-  const repo = (nameWithOwner, count, { lang = null, isPrivate = false } = {}) => ({
+  const repo = (nameWithOwner, count, { lang = null, isPrivate = false } = {}) => {
+    const owner = nameWithOwner.split('/')[0];
+    return {
     contributions: { totalCount: count },
-    repository: { nameWithOwner, name: nameWithOwner.split('/')[1], isPrivate, owner: { login: nameWithOwner.split('/')[0] }, primaryLanguage: lang ? { name: lang } : null }
-  });
+    repository: { nameWithOwner, name: nameWithOwner.split('/')[1], isPrivate, owner: { __typename: owner === 'OctoCat' ? 'User' : 'Organization', login: owner, avatarUrl: `https://avatars.githubusercontent.com/${owner}` }, primaryLanguage: lang ? { name: lang } : null }
+    };
+  };
   return {
     rateLimit: { cost: 3, remaining: 4990, resetAt: '2026-12-03T10:00:00Z' },
     owner: { __typename: 'User' },
@@ -120,7 +123,10 @@ test('buildSnapshot adds founded repos, landmark, popular PR, community and comm
   assert.deepEqual(s.popularPr, { title: 'Add neon rain', repo: 'acme/engine', number: 12, url: 'https://github.com/acme/engine/pull/12', comments: 31 });
   assert.deepEqual(s.commitSample.lines, { additions: 134, deletions: 16, commits: 6 });
   assert.deepEqual(s.commitSample.lastCall, { date: '2026-02-11', time: '03:47', repo: 'acme/engine' });
-  assert.deepEqual(s.user.organizations, [{ login: 'acme', avatar_url: 'https://avatars.githubusercontent.com/u/9' }]);
+  assert.deepEqual(s.user.organizations, [
+    { login: 'acme', avatar_url: 'https://avatars.githubusercontent.com/u/9' },
+    { login: 'other', avatar_url: 'https://avatars.githubusercontent.com/other' }
+  ]);
   assert.equal(s.oss.answers, 4);
   assert.equal(JSON.stringify(s).includes('secret-lab'), false);
 
@@ -216,7 +222,8 @@ test('details GitHub refuses are dropped, and the city is still built', async ()
   assert.equal(s.founded, null);
   assert.equal(s.popularPr, null);
   assert.equal(s.user.gists, null);
-  assert.deepEqual(s.user.organizations, []);
+  // Without memberships, crews still come from the organizations whose public repos the user worked in.
+  assert.deepEqual(s.user.organizations.map(o => o.login), ['acme', 'other']);
 });
 
 test('only a missing account is reported as "not found"', async () => {
@@ -224,4 +231,21 @@ test('only a missing account is reported as "not found"', async () => {
   await assert.rejects(fetchRaw('token', 'nobody', 2026, { now: NOW, fetchImpl: missing.fetchImpl }), { code: 'not-found' });
   const refused = github(sampleQ1(), { RewindCore: () => ({ data: { owner: { __typename: 'User' }, user: null }, errors: [denied(['user'])] }) });
   await assert.rejects(fetchRaw('token', 'OctoCat', 2026, { now: NOW, fetchImpl: refused.fetchImpl }), { code: 'upstream', message: /Resource not accessible by integration/ });
+});
+
+test('crews include organizations whose public repos the user worked in, members first', () => {
+  const q1 = sampleQ1();
+  const cc = q1.user.contributionsCollection;
+  const repo = (nameWithOwner, count, isPrivate = false) => {
+    const owner = nameWithOwner.split('/')[0];
+    return { contributions: { totalCount: count }, repository: { nameWithOwner, isPrivate, owner: { __typename: 'Organization', login: owner, avatarUrl: `https://avatars.githubusercontent.com/${owner}` } } };
+  };
+  cc.pullRequestReviewContributionsByRepository = [repo('bigco/api', 12), repo('hidden/vault', 50, true)];
+  cc.issueContributionsByRepository = [repo('newco/site', 1)];
+  const s = buildSnapshot({ q1, commits: [] }, { year: 2026, now: new Date('2026-06-01T12:00:00Z') });
+  // acme is a public membership, so it is listed first despite fewer contributions; private repos never count.
+  assert.deepEqual(s.user.organizations.map(o => o.login), ['acme', 'bigco', 'other', 'newco']);
+  assert.equal(s.user.orgCount, 4);
+  assert.deepEqual(s.oss.externalRepos, ['acme/engine', 'bigco/api', 'newco/site', 'other/docs']);
+  assert.equal(JSON.stringify(s).includes('hidden'), false);
 });

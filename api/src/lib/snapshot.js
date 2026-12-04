@@ -1,12 +1,18 @@
 import { graphql, GitHubError } from './github.js';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
+// GitHub's maximum for the *ContributionsByRepository connections.
+const MAX_REPOS = 100;
+// Crews shown on the card: public memberships first, then organizations whose public repos the user worked in.
+const MAX_ORGS = 8;
 const COMMIT_SAMPLE_REPOS = 10;
 const AI_PATTERNS = {
   copilot: /co-authored-by:[^\n]*copilot|copilot-swe-agent|generated (?:by|with) (?:github )?copilot/i,
   claude: /co-authored-by:[^\n]*claude|generated with \[?claude/i,
   other: /co-authored-by:[^\n]*(?:cursor|codex|devin|gemini|aider|chatgpt)/i
 };
+
+const OWNER = 'owner { __typename login avatarUrl }';
 
 // The core profile: everything the city needs. This is the shape that works with a GitHub App that has no permissions.
 const CORE_FIELDS = `
@@ -26,13 +32,21 @@ const CORE_FIELDS = `
       totalPullRequestReviewContributions
       restrictedContributionsCount
       contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } }
-      commitContributionsByRepository(maxRepositories: 25) {
+      commitContributionsByRepository(maxRepositories: ${MAX_REPOS}) {
         contributions { totalCount }
-        repository { nameWithOwner name isPrivate owner { login } primaryLanguage { name } }
+        repository { nameWithOwner name isPrivate ${OWNER} primaryLanguage { name } }
       }
-      pullRequestContributionsByRepository(maxRepositories: 25) {
+      pullRequestContributionsByRepository(maxRepositories: ${MAX_REPOS}) {
         contributions { totalCount }
-        repository { nameWithOwner isPrivate owner { login } }
+        repository { nameWithOwner isPrivate ${OWNER} }
+      }
+      pullRequestReviewContributionsByRepository(maxRepositories: ${MAX_REPOS}) {
+        contributions { totalCount }
+        repository { nameWithOwner isPrivate ${OWNER} }
+      }
+      issueContributionsByRepository(maxRepositories: ${MAX_REPOS}) {
+        contributions { totalCount }
+        repository { nameWithOwner isPrivate ${OWNER} }
       }
     }
   }`;
@@ -48,7 +62,7 @@ const SEARCH_FIELDS = `
 // Optional details, each under its own alias. GitHub may refuse some of them for a GitHub App without permissions; a
 // refused field nulls only its own alias, so the city is still built.
 const EXTRA_FIELDS = `
-  xOrgs: user(login: $login) { organizations(first: 8) { totalCount nodes { login avatarUrl } } }
+  xOrgs: user(login: $login) { organizations(first: 100) { totalCount nodes { login avatarUrl } } }
   xFollowing: user(login: $login) { following { totalCount } }
   xSponsors: user(login: $login) { sponsors { totalCount } }
   xGists: user(login: $login) { gists(privacy: PUBLIC) { totalCount } }
@@ -201,8 +215,11 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
     calendar.push({ date, count: byDate.get(date) || 0 });
   }
 
-  const commitRepos = cc.commitContributionsByRepository.filter(c => !c.repository.isPrivate);
-  const prRepos = cc.pullRequestContributionsByRepository.filter(c => !c.repository.isPrivate);
+  const publicOnly = list => (list || []).filter(c => !c.repository.isPrivate);
+  const commitRepos = publicOnly(cc.commitContributionsByRepository);
+  const prRepos = publicOnly(cc.pullRequestContributionsByRepository);
+  // Reviews and issues are optional in older fixtures/snapshots; they widen "repos worked in" beyond commits and PRs.
+  const otherRepos = [...publicOnly(cc.pullRequestReviewContributionsByRepository), ...publicOnly(cc.issueContributionsByRepository)];
 
   const languages = new Map();
   for (const c of commitRepos) if (c.repository.primaryLanguage) inc(languages, c.repository.primaryLanguage.name, c.contributions.totalCount);
@@ -234,7 +251,8 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
     inc(external, c.repository.nameWithOwner, c.contributions.totalCount);
     externalCommits += c.contributions.totalCount;
   }
-  for (const c of prRepos.filter(c => isExternal(c.repository))) inc(external, c.repository.nameWithOwner, c.contributions.totalCount);
+  for (const c of [...prRepos, ...otherRepos].filter(c => isExternal(c.repository))) inc(external, c.repository.nameWithOwner, c.contributions.totalCount);
+  const orgs = crews(q1.xOrgs?.organizations, [...commitRepos, ...prRepos, ...otherRepos]);
 
   const agentPrs = q1.agent?.issueCount ?? 0;
   const agentPrsMerged = q1.agentMerged?.issueCount ?? 0;
@@ -265,8 +283,8 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       public_repos: u.repositories.totalCount,
       created_at: u.createdAt,
       html_url: u.url,
-      organizations: (q1.xOrgs?.organizations?.nodes || []).map(o => ({ login: o.login, avatar_url: o.avatarUrl })),
-      orgCount: q1.xOrgs?.organizations?.totalCount ?? 0,
+      organizations: orgs.list,
+      orgCount: orgs.count,
       sponsors: q1.xSponsors?.sponsors?.totalCount ?? null,
       gists: q1.xGists?.gists?.totalCount ?? null,
       starred: q1.xStarred?.starredRepositories?.totalCount ?? null
@@ -309,6 +327,24 @@ export function buildSnapshot({ q1, commits = [] }, { year, now = new Date(), so
       answers: q1.xAnswers?.repositoryDiscussionComments?.totalCount ?? 0
     }
   };
+}
+
+// Organizations the user is a public member of, plus those whose public repositories they contributed to this year
+// (commits, PRs, reviews or issues), busiest first. Memberships the user keeps private stay out of it.
+function crews(memberships, contributed) {
+  const orgs = new Map();
+  for (const o of memberships?.nodes || []) orgs.set(o.login.toLowerCase(), { login: o.login, avatar_url: o.avatarUrl, member: true, n: 0 });
+  for (const c of contributed) {
+    const o = c.repository.owner;
+    if (o.__typename !== 'Organization') continue;
+    const key = o.login.toLowerCase();
+    if (!orgs.has(key)) orgs.set(key, { login: o.login, avatar_url: o.avatarUrl, member: false, n: 0 });
+    orgs.get(key).n += c.contributions.totalCount;
+  }
+  const ranked = [...orgs.values()].sort((a, b) => b.member - a.member || b.n - a.n);
+  // Public memberships beyond the first page are counted but not listed.
+  const unlistedMembers = Math.max(0, (memberships?.totalCount ?? 0) - (memberships?.nodes?.length ?? 0));
+  return { list: ranked.slice(0, MAX_ORGS).map(o => ({ login: o.login, avatar_url: o.avatar_url })), count: ranked.length + unlistedMembers };
 }
 
 export async function buildRewind(token, login, year, opts = {}) {

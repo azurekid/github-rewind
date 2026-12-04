@@ -163,10 +163,10 @@ npm test
 - **Contributions, commits, PRs, reviews, issues** come from GitHub's contribution graph (`contributionsCollection`), the same data as your profile.
 - **Coding hours, commit messages and AI signals** come from up to 1,000 of your commits on the default branch of your 10 most-contributed public repositories, using each commit's local time.
 - **AI share** is a lower bound: Git only shows AI when it leaves a trace (`Co-authored-by` trailers or Copilot coding-agent pull requests). Inline completions are invisible.
-- **Open source** counts public repositories not owned by your personal account, which includes organization repositories.
+- **Open source** counts public repositories not owned by your personal account (including organization repositories) that you committed to, opened PRs or issues in, or reviewed PRs for: up to 100 repositories of each kind.
 - **Stars and forks** are summed over your 100 most-starred public repositories. Your **landmark** is the most-starred of them.
 - **Repos founded** counts repositories you created during the year; only public ones are named. **Lines added and removed** are summed over the sampled commits whose diff stats GitHub returned in time.
-- **Most talked-about PR** is GitHub's `popularPullRequestContribution` for the year (public repositories only). **Crews** are your public organization memberships; **answers accepted** counts discussion comments marked as the answer.
+- **Most talked-about PR** is GitHub's `popularPullRequestContribution` for the year (public repositories only). **Crews** are your public organization memberships, followed by the organizations whose public repositories you contributed to that year (busiest first). Private repositories and private memberships are never shown; **answers accepted** counts discussion comments marked as the answer.
 - **Last call** is your latest commit between midnight and 05:00 local time in the sample.
 
 Unofficial. Not affiliated with GitHub.
